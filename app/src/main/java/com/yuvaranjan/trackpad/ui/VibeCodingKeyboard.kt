@@ -25,10 +25,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,6 +43,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.font.FontFamily
@@ -45,6 +51,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yuvaranjan.trackpad.input.VibeKey
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 /**
  * Floating Vibe Coding Keyboard
@@ -183,6 +192,7 @@ fun VibeCodingKeyboard(
                         label = "⌫",
                         textColor = Color.White,
                         weight = 1.15f,
+                        autoRepeat = true,
                         onClick = { onKeyPress(VibeKey.BACKSPACE) }
                     )
                 }
@@ -225,6 +235,7 @@ fun VibeCodingKeyboard(
                                 label = "Space",
                                 textColor = Color.White,
                                 weight = 1.0f,
+                                autoRepeat = true,
                                 onClick = { onKeyPress(VibeKey.SPACE) }
                             )
                             VibeKeyButton(
@@ -251,6 +262,7 @@ fun VibeCodingKeyboard(
                                 label = "↑",
                                 textColor = Color.White,
                                 weight = 1.0f,
+                                autoRepeat = true,
                                 onClick = { onKeyPress(VibeKey.UP) }
                             )
                             Spacer(modifier = Modifier.weight(1.0f))
@@ -265,18 +277,21 @@ fun VibeCodingKeyboard(
                                 label = "←",
                                 textColor = Color.White,
                                 weight = 1.0f,
+                                autoRepeat = true,
                                 onClick = { onKeyPress(VibeKey.LEFT) }
                             )
                             VibeKeyButton(
                                 label = "↓",
                                 textColor = Color.White,
                                 weight = 1.0f,
+                                autoRepeat = true,
                                 onClick = { onKeyPress(VibeKey.DOWN) }
                             )
                             VibeKeyButton(
                                 label = "→",
                                 textColor = Color.White,
                                 weight = 1.0f,
+                                autoRepeat = true,
                                 onClick = { onKeyPress(VibeKey.RIGHT) }
                             )
                         }
@@ -292,17 +307,54 @@ fun RowScope.VibeKeyButton(
     label: String,
     textColor: Color,
     weight: Float,
+    autoRepeat: Boolean = false,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
+    val isPressedState by interactionSource.collectIsPressedAsState()
+    var isGesturePressed by remember { mutableStateOf(false) }
+    val isPressed = if (autoRepeat) isGesturePressed else isPressedState
 
     val keyShape = RoundedCornerShape(10.dp)
     val bgColor = if (isPressed) Color(0xFF2C2C34) else Color(0xFF1B1B1F)
     val borderColor = if (isPressed) Color(0xFF0A84FF) else Color(0xFF2A2A30)
 
-    Box(
-        modifier = Modifier
+    val coroutineScope = rememberCoroutineScope()
+    val currentOnClick by rememberUpdatedState(onClick)
+
+    val modifier = if (autoRepeat) {
+        Modifier
+            .weight(weight)
+            .height(44.dp)
+            .clip(keyShape)
+            .background(bgColor, keyShape)
+            .border(1.dp, borderColor, keyShape)
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = {
+                        isGesturePressed = true
+                        currentOnClick()
+                        val repeatJob = coroutineScope.launch {
+                            delay(400) // Initial typematic hold delay (mimicking physical keyboard)
+                            var interval = 60L
+                            var count = 0
+                            while (isActive) {
+                                currentOnClick()
+                                count++
+                                if (count > 12 && interval > 35L) {
+                                    interval = 35L // Accelerated repeating for quickly deleting text
+                                }
+                                delay(interval)
+                            }
+                        }
+                        tryAwaitRelease()
+                        repeatJob.cancel()
+                        isGesturePressed = false
+                    }
+                )
+            }
+    } else {
+        Modifier
             .weight(weight)
             .height(44.dp)
             .clip(keyShape)
@@ -312,7 +364,11 @@ fun RowScope.VibeKeyButton(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick
-            ),
+            )
+    }
+
+    Box(
+        modifier = modifier,
         contentAlignment = Alignment.Center
     ) {
         Text(

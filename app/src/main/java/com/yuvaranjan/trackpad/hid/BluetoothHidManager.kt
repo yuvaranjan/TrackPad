@@ -211,7 +211,7 @@ class BluetoothHidManager(private val context: Context) {
     /**
      * Helper to press and release a shortcut combo asynchronously on the worker thread.
      */
-    fun sendKeyPress(modifiers: Byte, key: Byte, holdDurationMs: Long = 45L) {
+    fun sendKeyPress(modifiers: Byte, key: Byte, holdDurationMs: Long = 20L) {
         executor.execute {
             sendKeyboardReport(modifiers, key)
             try {
