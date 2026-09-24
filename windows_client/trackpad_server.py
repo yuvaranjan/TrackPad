@@ -1,0 +1,636 @@
+"""
+OLED Trackpad - Ultra-Low Latency Windows Companion Server & System Tray App
+Supports:
+  1. Wi-Fi Mode: UDP streaming (2-4ms latency) + Auto-Discovery
+  2. USB Cable Mode: Sub-millisecond TCP streaming via 'adb reverse tcp:8989 tcp:8989'
+  3. System Tray Icon with live connection status, IP copy, startup toggle, and Open Whisper safe mode
+"""
+
+import os
+import sys
+import time
+import socket
+import struct
+import ctypes
+from ctypes import wintypes
+import threading
+import subprocess
+from pathlib import Path
+
+# Windows API for direct low-overhead input injection
+user32 = ctypes.windll.user32
+user32.mouse_event.argtypes = [wintypes.DWORD, ctypes.c_long, ctypes.c_long, ctypes.c_long, ctypes.c_ulonglong]
+user32.mouse_event.restype = None
+user32.keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_ulonglong]
+user32.keybd_event.restype = None
+user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+user32.SetCursorPos.restype = wintypes.BOOL
+
+# SendInput structures for robust Unicode character injection
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wintypes.WORD),
+        ("wScan", wintypes.WORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_ulonglong)
+    ]
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", wintypes.LONG),
+        ("dy", wintypes.LONG),
+        ("mouseData", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_ulonglong)
+    ]
+
+class HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [
+        ("uMsg", wintypes.DWORD),
+        ("wParamL", wintypes.WORD),
+        ("wParamH", wintypes.WORD)
+    ]
+
+class INPUT_UNION(ctypes.Union):
+    _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT), ("hi", HARDWAREINPUT)]
+
+class INPUT(ctypes.Structure):
+    _anonymous_ = ("_u",)
+    _fields_ = [("type", wintypes.DWORD), ("_u", INPUT_UNION)]
+
+INPUT_KEYBOARD = 1
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
+
+user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+user32.SendInput.restype = wintypes.UINT
+
+def send_unicode_char(ch):
+    if ch == '\n':
+        user32.keybd_event(VK_RETURN, 0, 0, 0)
+        time.sleep(0.005)
+        user32.keybd_event(VK_RETURN, 0, KEYEVENTF_KEYUP, 0)
+        return
+    elif ch == '\t':
+        user32.keybd_event(VK_TAB, 0, 0, 0)
+        time.sleep(0.005)
+        user32.keybd_event(VK_TAB, 0, KEYEVENTF_KEYUP, 0)
+        return
+    elif ch == '\b':
+        user32.keybd_event(VK_BACK, 0, 0, 0)
+        time.sleep(0.005)
+        user32.keybd_event(VK_BACK, 0, KEYEVENTF_KEYUP, 0)
+        return
+
+    inp_down = INPUT(type=INPUT_KEYBOARD)
+    inp_down.ki = KEYBDINPUT(wVk=0, wScan=ord(ch), dwFlags=KEYEVENTF_UNICODE, time=0, dwExtraInfo=0)
+    inp_up = INPUT(type=INPUT_KEYBOARD)
+    inp_up.ki = KEYBDINPUT(wVk=0, wScan=ord(ch), dwFlags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, time=0, dwExtraInfo=0)
+
+    user32.SendInput(1, ctypes.byref(inp_down), ctypes.sizeof(INPUT))
+    time.sleep(0.001)
+    user32.SendInput(1, ctypes.byref(inp_up), ctypes.sizeof(INPUT))
+
+# Mouse event flags
+MOUSEEVENTF_MOVE = 0x0001
+MOUSEEVENTF_LEFTDOWN = 0x0002
+MOUSEEVENTF_LEFTUP = 0x0004
+MOUSEEVENTF_RIGHTDOWN = 0x0008
+MOUSEEVENTF_RIGHTUP = 0x0010
+MOUSEEVENTF_MIDDLEDOWN = 0x0020
+MOUSEEVENTF_MIDDLEUP = 0x0040
+MOUSEEVENTF_WHEEL = 0x0800
+MOUSEEVENTF_HWHEEL = 0x1000
+
+# Virtual Key Codes
+KEYEVENTF_KEYUP = 0x0002
+VK_LWIN = 0x5B
+VK_TAB = 0x09
+VK_CONTROL = 0x11
+VK_MENU = 0x12  # ALT
+VK_SHIFT = 0x10
+VK_D = 0x44
+VK_LEFT = 0x25
+VK_RIGHT = 0x27
+VK_UP = 0x26
+VK_DOWN = 0x28
+VK_RETURN = 0x0D
+VK_ESCAPE = 0x1B
+VK_BACK = 0x08
+VK_SPACE = 0x20
+VK_OEM_2 = 0xBF  # Forward Slash '/'
+VK_C = 0x43
+VK_V = 0x56
+
+# Packet Types
+PKT_MOVE = 1
+PKT_WHEEL = 2
+PKT_CLICK = 3
+PKT_SHORTCUT = 4
+PKT_STYLUS = 5
+PKT_KEY = 7
+PKT_TEXT = 8
+
+# Shortcut IDs
+SHORTCUT_WIN_TAB = 1
+SHORTCUT_WIN_D = 2
+SHORTCUT_DESKTOP_LEFT = 3
+SHORTCUT_DESKTOP_RIGHT = 4
+SHORTCUT_ZOOM = 5
+SHORTCUT_MIC_TOGGLE = 6
+SHORTCUT_ALTTAB_START = 7
+SHORTCUT_ALTTAB_STEP = 8
+SHORTCUT_ALTTAB_END = 9
+
+is_alt_held = False
+last_alt_hold_time = 0.0
+
+stylus_was_down = False
+stylus_barrel_was_down = False
+
+PORT = 8989
+screen_w = user32.GetSystemMetrics(0)
+screen_h = user32.GetSystemMetrics(1)
+
+# Global State
+stats = {
+    "pkt_count": 0,
+    "last_mode": "Idle",
+    "last_stat_time": time.time(),
+    "last_pkt_time": 0.0,
+    "current_hz": 0.0,
+    "client_ip": None,
+    "status_text": "Waiting for phone..."
+}
+
+config = {
+    "open_whisper_safe_mode": True  # Prevent Ctrl+Win shortcut conflict
+}
+
+tray_icon = None
+
+def get_local_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(('8.8.8.8', 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return "127.0.0.1"
+
+LOCAL_IP = get_local_ip()
+HOSTNAME = socket.gethostname()
+
+def copy_to_clipboard(text):
+    try:
+        subprocess.run(["clip"], input=text.encode("utf-16le"), check=True)
+        return True
+    except Exception as e:
+        print(f"Failed to copy to clipboard: {e}")
+        return False
+
+def get_startup_shortcut_path():
+    appdata = os.environ.get("APPDATA")
+    if not appdata:
+        return None
+    startup_dir = Path(appdata) / r"Microsoft\Windows\Start Menu\Programs\Startup"
+    return startup_dir / "OLEDTrackpad.vbs"
+
+def is_startup_enabled():
+    path = get_startup_shortcut_path()
+    return path.exists() if path else False
+
+def toggle_startup():
+    path = get_startup_shortcut_path()
+    if not path:
+        return
+    if path.exists():
+        try:
+            path.unlink()
+            print("[+] Removed from Windows Startup")
+        except Exception as e:
+            print(f"[!] Error removing startup shortcut: {e}")
+    else:
+        try:
+            current_script = Path(__file__).resolve()
+            vbs_content = f'Set WshShell = CreateObject("WScript.Shell")\r\nWshShell.Run "pythonw \""{current_script}\"\"", 0, False\r\n'
+            path.write_text(vbs_content, encoding="utf-8")
+            print("[+] Added to Windows Startup")
+        except Exception as e:
+            print(f"[!] Error creating startup shortcut: {e}")
+
+def release_alt_tab_if_needed():
+    global is_alt_held
+    if is_alt_held:
+        user32.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0)
+        is_alt_held = False
+        print("[*] Released held Alt key")
+
+def send_key_combo(keys, hold_duration=0.03):
+    for k in keys:
+        user32.keybd_event(k, 0, 0, 0)
+    time.sleep(hold_duration)
+    for k in reversed(keys):
+        user32.keybd_event(k, 0, KEYEVENTF_KEYUP, 0)
+
+def handle_packet(data, mode_name, client_ip=None):
+    global stats, is_alt_held, last_alt_hold_time
+    if not data:
+        return
+
+    pkt_type = data[0]
+
+    if pkt_type == PKT_MOVE and len(data) >= 6:
+        _, buttons, dx, dy = struct.unpack(">BBhh", data[:6])
+        user32.mouse_event(MOUSEEVENTF_MOVE, dx, dy, 0, 0)
+
+    elif pkt_type == PKT_WHEEL and len(data) >= 5:
+        _, v_wheel, h_wheel = struct.unpack(">Bhh", data[:5])
+        if v_wheel != 0:
+            user32.mouse_event(MOUSEEVENTF_WHEEL, 0, 0, int(v_wheel * 25), 0)
+        if h_wheel != 0:
+            user32.mouse_event(MOUSEEVENTF_HWHEEL, 0, 0, int(h_wheel * 25), 0)
+
+    elif pkt_type == PKT_CLICK and len(data) >= 3:
+        _, btn, action = struct.unpack(">BBB", data[:3])
+        if btn == 1:
+            flag = MOUSEEVENTF_LEFTDOWN if action == 1 else MOUSEEVENTF_LEFTUP
+            user32.mouse_event(flag, 0, 0, 0, 0)
+        elif btn == 2:
+            flag = MOUSEEVENTF_RIGHTDOWN if action == 1 else MOUSEEVENTF_RIGHTUP
+            user32.mouse_event(flag, 0, 0, 0, 0)
+        elif btn == 4:
+            flag = MOUSEEVENTF_MIDDLEDOWN if action == 1 else MOUSEEVENTF_MIDDLEUP
+            user32.mouse_event(flag, 0, 0, 0, 0)
+
+    elif pkt_type == PKT_SHORTCUT and len(data) >= 2:
+        _, shortcut_id = struct.unpack(">BB", data[:2])
+        if shortcut_id == SHORTCUT_WIN_TAB:
+            send_key_combo([VK_LWIN, VK_TAB])
+        elif shortcut_id == SHORTCUT_WIN_D:
+            send_key_combo([VK_LWIN, VK_D])
+        elif shortcut_id == SHORTCUT_DESKTOP_LEFT:
+            if config["open_whisper_safe_mode"]:
+                send_key_combo([VK_MENU, VK_TAB])
+            else:
+                send_key_combo([VK_LWIN, VK_CONTROL, VK_LEFT])
+        elif shortcut_id == SHORTCUT_DESKTOP_RIGHT:
+            if config["open_whisper_safe_mode"]:
+                send_key_combo([VK_MENU, VK_TAB])
+            else:
+                send_key_combo([VK_LWIN, VK_CONTROL, VK_RIGHT])
+        elif shortcut_id == SHORTCUT_ZOOM and len(data) >= 4:
+            _, _, zoom_delta = struct.unpack(">BBh", data[:4])
+            user32.keybd_event(VK_CONTROL, 0, 0, 0)
+            user32.mouse_event(MOUSEEVENTF_WHEEL, 0, 0, int(zoom_delta * 40), 0)
+            user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+        elif shortcut_id == SHORTCUT_MIC_TOGGLE:
+            # Intended specifically for Open Whisper mic dictation toggle
+            send_key_combo([VK_CONTROL, VK_LWIN], hold_duration=0.04)
+            print("[*] Mic Toggle (Ctrl+Win) triggered")
+        elif shortcut_id == SHORTCUT_ALTTAB_START:
+            release_alt_tab_if_needed()
+            user32.keybd_event(VK_MENU, 0, 0, 0)
+            user32.keybd_event(VK_TAB, 0, 0, 0)
+            time.sleep(0.02)
+            user32.keybd_event(VK_TAB, 0, KEYEVENTF_KEYUP, 0)
+            is_alt_held = True
+            last_alt_hold_time = time.time()
+            print("[*] Alt-Tab Scrubber Started (Alt held)")
+        elif shortcut_id == SHORTCUT_ALTTAB_STEP:
+            direction = 1
+            if len(data) >= 4:
+                _, _, step_dir = struct.unpack(">BBh", data[:4])
+                direction = step_dir
+            if not is_alt_held:
+                user32.keybd_event(VK_MENU, 0, 0, 0)
+                is_alt_held = True
+            last_alt_hold_time = time.time()
+            if direction > 0:
+                user32.keybd_event(VK_TAB, 0, 0, 0)
+                time.sleep(0.015)
+                user32.keybd_event(VK_TAB, 0, KEYEVENTF_KEYUP, 0)
+            else:
+                user32.keybd_event(VK_SHIFT, 0, 0, 0)
+                user32.keybd_event(VK_TAB, 0, 0, 0)
+                time.sleep(0.015)
+                user32.keybd_event(VK_TAB, 0, KEYEVENTF_KEYUP, 0)
+                user32.keybd_event(VK_SHIFT, 0, KEYEVENTF_KEYUP, 0)
+        elif shortcut_id == SHORTCUT_ALTTAB_END:
+            release_alt_tab_if_needed()
+            print("[*] Alt-Tab Scrubber Committed (Alt released)")
+
+    elif pkt_type == PKT_STYLUS and len(data) >= 8:
+        global stylus_was_down, stylus_barrel_was_down
+        _, norm_x, norm_y, pressure, flags = struct.unpack(">BHHHB", data[:8])
+        abs_x = int((norm_x / 65535.0) * screen_w)
+        abs_y = int((norm_y / 65535.0) * screen_h)
+        user32.SetCursorPos(abs_x, abs_y)
+
+        is_down = (flags & 0x01) != 0
+        is_barrel = (flags & 0x02) != 0
+
+        if is_down and not stylus_was_down:
+            if is_barrel:
+                user32.mouse_event(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, 0)
+                stylus_barrel_was_down = True
+            else:
+                user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+                stylus_barrel_was_down = False
+            stylus_was_down = True
+        elif not is_down and stylus_was_down:
+            if stylus_barrel_was_down:
+                user32.mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0)
+            else:
+                user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+            stylus_was_down = False
+            stylus_barrel_was_down = False
+
+    elif pkt_type == PKT_KEY and len(data) >= 4:
+        _, mods, vk = struct.unpack(">BBh", data[:4])
+        # Modifiers: 1 = Ctrl, 2 = Shift, 4 = Alt, 8 = Win
+        if mods & 1: user32.keybd_event(VK_CONTROL, 0, 0, 0)
+        if mods & 2: user32.keybd_event(VK_SHIFT, 0, 0, 0)
+        if mods & 4: user32.keybd_event(VK_MENU, 0, 0, 0)
+        if mods & 8: user32.keybd_event(VK_LWIN, 0, 0, 0)
+
+        user32.keybd_event(vk, 0, 0, 0)
+        time.sleep(0.015)
+        user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
+
+        if mods & 8: user32.keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, 0)
+        if mods & 4: user32.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0)
+        if mods & 2: user32.keybd_event(VK_SHIFT, 0, KEYEVENTF_KEYUP, 0)
+        if mods & 1: user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+
+    elif pkt_type == PKT_TEXT and len(data) >= 3:
+        _, text_len = struct.unpack(">BH", data[:3])
+        if len(data) >= 3 + text_len:
+            text = data[3:3+text_len].decode("utf-8", errors="ignore")
+            for ch in text:
+                send_unicode_char(ch)
+
+    now = time.time()
+    stats["pkt_count"] += 1
+    stats["last_mode"] = mode_name
+    stats["last_pkt_time"] = now
+    if client_ip:
+        stats["client_ip"] = client_ip
+
+    if now - stats["last_stat_time"] >= 1.0:
+        stats["current_hz"] = stats["pkt_count"] / (now - stats["last_stat_time"])
+        stats["status_text"] = f"Streaming via {mode_name} ({stats['current_hz']:.0f} Hz)"
+        stats["pkt_count"] = 0
+        stats["last_stat_time"] = now
+
+        if tray_icon:
+            tray_icon.title = f"OLED Trackpad: {stats['status_text']}"
+
+# TCP Server for USB Cable Mode (ADB reverse)
+def tcp_client_handler(conn, addr):
+    global stats
+    print(f"\n[+] Phone connected via USB Cable (TCP from {addr[0]}:{addr[1]})")
+    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    stats["status_text"] = f"Connected via USB ({addr[0]})"
+    stats["last_mode"] = "USB Cable"
+    if tray_icon:
+        tray_icon.title = f"OLED Trackpad: Connected via USB"
+
+    lengths = {
+        PKT_MOVE: 6,
+        PKT_WHEEL: 5,
+        PKT_CLICK: 3,
+        PKT_SHORTCUT: 4,
+        PKT_STYLUS: 8,
+        PKT_KEY: 4
+    }
+
+    try:
+        while True:
+            type_byte = conn.recv(1)
+            if not type_byte:
+                break
+            pkt_type = type_byte[0]
+
+            if pkt_type == PKT_TEXT:
+                len_bytes = bytearray()
+                while len(len_bytes) < 2:
+                    chunk = conn.recv(2 - len(len_bytes))
+                    if not chunk:
+                        return
+                    len_bytes.extend(chunk)
+                text_len = struct.unpack(">H", len_bytes)[0]
+                body = bytearray()
+                while len(body) < text_len:
+                    chunk = conn.recv(text_len - len(body))
+                    if not chunk:
+                        return
+                    body.extend(chunk)
+                full_packet = bytes([pkt_type]) + bytes(len_bytes) + bytes(body)
+                handle_packet(full_packet, "USB Cable", addr[0])
+                continue
+
+            needed = lengths.get(pkt_type)
+            if not needed:
+                continue
+
+            remaining = needed - 1
+            body = bytearray()
+            while len(body) < remaining:
+                chunk = conn.recv(remaining - len(body))
+                if not chunk:
+                    return
+                body.extend(chunk)
+
+            full_packet = bytes([pkt_type]) + bytes(body)
+            handle_packet(full_packet, "USB Cable", addr[0])
+    except Exception:
+        pass
+    finally:
+        conn.close()
+        stats["status_text"] = "Waiting for phone..."
+        stats["last_mode"] = "Idle"
+        if tray_icon:
+            tray_icon.title = "OLED Trackpad: Waiting for phone..."
+        print(f"\n[-] Phone disconnected from USB")
+
+def run_tcp_server(port):
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        server.bind(("0.0.0.0", port))
+        server.listen(5)
+    except Exception as e:
+        print(f"[!] Error binding TCP port {port}: {e}")
+        return
+
+    while True:
+        try:
+            conn, addr = server.accept()
+            t = threading.Thread(target=tcp_client_handler, args=(conn, addr), daemon=True)
+            t.start()
+        except Exception:
+            break
+
+# UDP Server for Wi-Fi Mode & Auto-Discovery
+def run_udp_server(port):
+    global stats
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
+    try:
+        sock.bind(("0.0.0.0", port))
+    except Exception as e:
+        print(f"[!] UDP listener error on port {port}: {e}")
+        return
+
+    while True:
+        try:
+            data, addr = sock.recvfrom(2048)
+            if not data:
+                continue
+
+            # Auto-Discovery Request from Phone
+            if data.startswith(b"TRACKPAD_DISCOVER"):
+                offer = f"TRACKPAD_OFFER:{HOSTNAME}".encode("utf-8")
+                sock.sendto(offer, addr)
+                print(f"[+] Discovery ping from {addr[0]}:{addr[1]} -> Sent OFFER ({HOSTNAME})")
+                stats["status_text"] = f"Discovered Phone ({addr[0]})"
+                if tray_icon:
+                    tray_icon.title = f"OLED Trackpad: Phone Discovered ({addr[0]})"
+                continue
+
+            handle_packet(data, "Wi-Fi", addr[0])
+        except Exception:
+            break
+
+def watchdog_thread():
+    """Periodically resets status to Idle if no packets arrive for 4 seconds, and ensures held Alt is released."""
+    global stats, is_alt_held, last_alt_hold_time
+    while True:
+        time.sleep(1)
+        now = time.time()
+        if is_alt_held and (now - last_alt_hold_time > 3.0):
+            release_alt_tab_if_needed()
+        if stats["last_pkt_time"] > 0 and (now - stats["last_pkt_time"] > 4.0):
+            stats["status_text"] = "Waiting for phone..."
+            stats["last_mode"] = "Idle"
+            stats["current_hz"] = 0.0
+            if tray_icon:
+                tray_icon.title = "OLED Trackpad: Waiting for phone..."
+
+def setup_tray():
+    global tray_icon
+    try:
+        import pystray
+        from PIL import Image
+    except ImportError:
+        print("[!] pystray or Pillow not installed. Running in console mode.")
+        return None
+
+    icon_path = Path(__file__).parent / "icon.png"
+    if icon_path.exists():
+        image = Image.open(icon_path)
+    else:
+        # Fallback 64x64 cyan square
+        image = Image.new("RGBA", (64, 64), (10, 132, 255, 255))
+
+    def on_copy_ip(icon, item):
+        full_addr = f"{LOCAL_IP}:{PORT}"
+        copy_to_clipboard(full_addr)
+        if icon:
+            icon.notify(f"Copied {full_addr} to clipboard!", "OLED Trackpad")
+
+    def on_toggle_whisper(icon, item):
+        config["open_whisper_safe_mode"] = not config["open_whisper_safe_mode"]
+
+    def on_toggle_startup(icon, item):
+        toggle_startup()
+
+    def on_restart(icon, item):
+        release_alt_tab_if_needed()
+        try:
+            icon.stop()
+        except Exception:
+            pass
+        python_exe = sys.executable
+        script_file = str(Path(__file__).resolve())
+        subprocess.Popen([python_exe, script_file] + sys.argv[1:], cwd=str(Path(__file__).resolve().parent))
+        os._exit(0)
+
+    def on_exit(icon, item):
+        release_alt_tab_if_needed()
+        try:
+            icon.stop()
+        except Exception:
+            pass
+        os._exit(0)
+
+    menu = pystray.Menu(
+        pystray.MenuItem("OLED Trackpad Receiver", None, enabled=False),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem(lambda text: f"Status: {stats['status_text']}", None, enabled=False),
+        pystray.MenuItem(lambda text: f"PC IP: {LOCAL_IP}:{PORT} (Click to Copy)", on_copy_ip),
+        pystray.MenuItem(lambda text: f"Device Name: {HOSTNAME}", None, enabled=False),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem(
+            "Open Whisper Safe Mode (No Ctrl+Win)",
+            on_toggle_whisper,
+            checked=lambda item: config["open_whisper_safe_mode"]
+        ),
+        pystray.MenuItem(
+            "Start with Windows",
+            on_toggle_startup,
+            checked=lambda item: is_startup_enabled()
+        ),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem("Restart", on_restart),
+        pystray.MenuItem("Exit", on_exit)
+    )
+
+    tray_icon = pystray.Icon("OLEDTrackpad", image, f"OLED Trackpad ({LOCAL_IP}:{PORT})", menu)
+    return tray_icon
+
+def main():
+    print("=" * 65)
+    print("      OLED Trackpad - Windows Companion Receiver")
+    print("=" * 65)
+    print(f"Device Name:       {HOSTNAME}")
+    print(f"Local Wi-Fi IP:    {LOCAL_IP}:{PORT}")
+    print(f"Screen Resolution: {screen_w}x{screen_h}")
+    print(f"Listening:")
+    print(f"  -> Wi-Fi UDP Mode:     0.0.0.0:{PORT} (Auto-discovery active)")
+    print(f"  -> USB Cable TCP Mode: 127.0.0.1:{PORT} (via adb reverse)")
+    print("=" * 65)
+
+    # Start network listeners
+    t_tcp = threading.Thread(target=run_tcp_server, args=(PORT,), daemon=True)
+    t_tcp.start()
+
+    t_udp = threading.Thread(target=run_udp_server, args=(PORT,), daemon=True)
+    t_udp.start()
+
+    t_watchdog = threading.Thread(target=watchdog_thread, daemon=True)
+    t_watchdog.start()
+
+    tray = setup_tray()
+    if tray:
+        print("[+] System tray icon initialized. Running in notification area.")
+        try:
+            tray.run()
+        except KeyboardInterrupt:
+            tray.stop()
+    else:
+        print("[*] Running in console mode. Press Ctrl+C to stop.")
+        try:
+            while True:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            print("\nReceiver stopped.")
+
+if __name__ == "__main__":
+    main()
