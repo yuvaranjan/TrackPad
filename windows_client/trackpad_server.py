@@ -68,7 +68,7 @@ user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
 user32.SendInput.restype = wintypes.UINT
 
 def send_unicode_char(ch):
-    if ch == '\n':
+    if ch == '\n' or ch == '\r':
         user32.keybd_event(VK_RETURN, 0, 0, 0)
         time.sleep(0.005)
         user32.keybd_event(VK_RETURN, 0, KEYEVENTF_KEYUP, 0)
@@ -84,14 +84,33 @@ def send_unicode_char(ch):
         user32.keybd_event(VK_BACK, 0, KEYEVENTF_KEYUP, 0)
         return
 
-    inp_down = INPUT(type=INPUT_KEYBOARD)
-    inp_down.ki = KEYBDINPUT(wVk=0, wScan=ord(ch), dwFlags=KEYEVENTF_UNICODE, time=0, dwExtraInfo=0)
-    inp_up = INPUT(type=INPUT_KEYBOARD)
-    inp_up.ki = KEYBDINPUT(wVk=0, wScan=ord(ch), dwFlags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, time=0, dwExtraInfo=0)
+    # Decompose into 16-bit UTF-16 LE code units.
+    # BMP characters (<= 0xFFFF) produce 1 16-bit WORD.
+    # Non-BMP characters (such as emojis U+10000..U+10FFFF) produce 2 16-bit WORDs (surrogate pair: high + low).
+    utf16_bytes = ch.encode('utf-16le')
+    num_units = len(utf16_bytes) // 2
+    code_units = struct.unpack(f"<{num_units}H", utf16_bytes)
 
-    user32.SendInput(1, ctypes.byref(inp_down), ctypes.sizeof(INPUT))
-    time.sleep(0.001)
-    user32.SendInput(1, ctypes.byref(inp_up), ctypes.sizeof(INPUT))
+    inputs = []
+    for cu in code_units:
+        inp_down = INPUT(type=INPUT_KEYBOARD)
+        inp_down.ki = KEYBDINPUT(wVk=0, wScan=cu, dwFlags=KEYEVENTF_UNICODE, time=0, dwExtraInfo=0)
+        inputs.append(inp_down)
+
+        inp_up = INPUT(type=INPUT_KEYBOARD)
+        inp_up.ki = KEYBDINPUT(wVk=0, wScan=cu, dwFlags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, time=0, dwExtraInfo=0)
+        inputs.append(inp_up)
+
+    if inputs:
+        input_array = (INPUT * len(inputs))(*inputs)
+        user32.SendInput(len(inputs), input_array, ctypes.sizeof(INPUT))
+
+def send_unicode_text(text):
+    if not text:
+        return
+    for ch in text:
+        send_unicode_char(ch)
+        time.sleep(0.001)
 
 # Mouse event flags
 MOUSEEVENTF_MOVE = 0x0001
@@ -370,8 +389,7 @@ def handle_packet(data, mode_name, client_ip=None):
         _, text_len = struct.unpack(">BH", data[:3])
         if len(data) >= 3 + text_len:
             text = data[3:3+text_len].decode("utf-8", errors="ignore")
-            for ch in text:
-                send_unicode_char(ch)
+            send_unicode_text(text)
 
     now = time.time()
     stats["pkt_count"] += 1

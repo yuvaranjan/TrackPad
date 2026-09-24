@@ -251,7 +251,7 @@ fun PhoneKeyboardInputBar(
                                 text = "Type here (streams live to PC)...",
                                 color = Color(0xFF55555C),
                                 fontSize = 13.sp,
-                                fontFamily = FontFamily.Monospace
+                                fontFamily = FontFamily.Default
                             )
                         }
 
@@ -266,7 +266,16 @@ fun PhoneKeyboardInputBar(
                                     while (common < old.length && common < new.length && old[common] == new[common]) {
                                         common++
                                     }
-                                    val backspaces = old.length - common
+                                    // Ensure common prefix does not split a UTF-16 surrogate pair
+                                    if (common > 0 && Character.isHighSurrogate(old[common - 1])) {
+                                        common--
+                                    }
+                                    val deletedSubstr = old.substring(common)
+                                    val backspaces = if (deletedSubstr.isNotEmpty()) {
+                                        deletedSubstr.codePointCount(0, deletedSubstr.length)
+                                    } else {
+                                        0
+                                    }
                                     val added = new.substring(common)
 
                                     if (backspaces > 0) {
@@ -283,7 +292,7 @@ fun PhoneKeyboardInputBar(
                             textStyle = TextStyle(
                                 color = Color.White,
                                 fontSize = 14.sp,
-                                fontFamily = FontFamily.Monospace
+                                fontFamily = FontFamily.Default
                             ),
                             cursorBrush = SolidColor(Color(0xFF30D158)),
                             singleLine = true,
