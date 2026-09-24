@@ -5,6 +5,22 @@ import android.bluetooth.BluetoothHidDeviceAppQosSettings
 object HidConstants {
     const val REPORT_ID_MOUSE: Int = 1
     const val REPORT_ID_KEYBOARD: Int = 2
+    const val REPORT_ID_GAMEPAD: Int = 3
+
+    // Gamepad Button Bitmasks
+    const val GAMEPAD_BTN_A: Int = 1 shl 0
+    const val GAMEPAD_BTN_B: Int = 1 shl 1
+    const val GAMEPAD_BTN_X: Int = 1 shl 2
+    const val GAMEPAD_BTN_Y: Int = 1 shl 3
+    const val GAMEPAD_BTN_LB: Int = 1 shl 4       // Paddle Left (Shift Down)
+    const val GAMEPAD_BTN_RB: Int = 1 shl 5       // Paddle Right (Shift Up)
+    const val GAMEPAD_BTN_LT: Int = 1 shl 6
+    const val GAMEPAD_BTN_RT: Int = 1 shl 7
+    const val GAMEPAD_BTN_SELECT: Int = 1 shl 8
+    const val GAMEPAD_BTN_START: Int = 1 shl 9
+    const val GAMEPAD_BTN_HANDBRAKE: Int = 1 shl 10
+    const val GAMEPAD_BTN_NITRO: Int = 1 shl 11
+    const val GAMEPAD_BTN_RECENTER: Int = 1 shl 12
 
     const val BUTTON_NONE: Byte = 0x00
     const val BUTTON_LEFT: Byte = 0x01
@@ -139,6 +155,44 @@ object HidConstants {
         0x19.toByte(), 0x00.toByte(),       //   USAGE_MINIMUM (Reserved)
         0x29.toByte(), 0x65.toByte(),       //   USAGE_MAXIMUM (Keyboard Application)
         0x81.toByte(), 0x00.toByte(),       //   INPUT (Data,Ary,Abs)
+        0xC0.toByte(),                      // END_COLLECTION
+
+        // ================= GAMEPAD / RACING WHEEL (Report ID 3) =================
+        0x05.toByte(), 0x01.toByte(),       // USAGE_PAGE (Generic Desktop)
+        0x09.toByte(), 0x05.toByte(),       // USAGE (Gamepad)
+        0xA1.toByte(), 0x01.toByte(),       // COLLECTION (Application)
+        0x85.toByte(), REPORT_ID_GAMEPAD.toByte(), // REPORT_ID (3)
+        // 16 Buttons (A, B, X, Y, LB, RB, LT, RT, Select, Start, Handbrake, Nitro, Recenter...)
+        0x05.toByte(), 0x09.toByte(),       //   USAGE_PAGE (Button)
+        0x19.toByte(), 0x01.toByte(),       //   USAGE_MINIMUM (Button 1)
+        0x29.toByte(), 0x10.toByte(),       //   USAGE_MAXIMUM (Button 16)
+        0x15.toByte(), 0x00.toByte(),       //   LOGICAL_MINIMUM (0)
+        0x25.toByte(), 0x01.toByte(),       //   LOGICAL_MAXIMUM (1)
+        0x75.toByte(), 0x01.toByte(),       //   REPORT_SIZE (1)
+        0x95.toByte(), 0x10.toByte(),       //   REPORT_COUNT (16)
+        0x81.toByte(), 0x02.toByte(),       //   INPUT (Data,Var,Abs)
+        // Steering Axis: X (-32767 to 32767, signed 16-bit)
+        0x05.toByte(), 0x01.toByte(),       //   USAGE_PAGE (Generic Desktop)
+        0x09.toByte(), 0x30.toByte(),       //   USAGE (X)
+        0x16.toByte(), 0x01.toByte(), 0x80.toByte(), // LOGICAL_MINIMUM (-32767)
+        0x26.toByte(), 0xFF.toByte(), 0x7F.toByte(), // LOGICAL_MAXIMUM (32767)
+        0x75.toByte(), 0x10.toByte(),       //   REPORT_SIZE (16)
+        0x95.toByte(), 0x01.toByte(),       //   REPORT_COUNT (1)
+        0x81.toByte(), 0x02.toByte(),       //   INPUT (Data,Var,Abs)
+        // Accelerator / Gas Pedal: Y (0 to 255, unsigned 8-bit)
+        0x09.toByte(), 0x31.toByte(),       //   USAGE (Y)
+        0x15.toByte(), 0x00.toByte(),       //   LOGICAL_MINIMUM (0)
+        0x26.toByte(), 0xFF.toByte(), 0x00.toByte(), // LOGICAL_MAXIMUM (255)
+        0x75.toByte(), 0x08.toByte(),       //   REPORT_SIZE (8)
+        0x95.toByte(), 0x01.toByte(),       //   REPORT_COUNT (1)
+        0x81.toByte(), 0x02.toByte(),       //   INPUT (Data,Var,Abs)
+        // Brake Pedal: Z (0 to 255, unsigned 8-bit)
+        0x09.toByte(), 0x32.toByte(),       //   USAGE (Z)
+        0x15.toByte(), 0x00.toByte(),       //   LOGICAL_MINIMUM (0)
+        0x26.toByte(), 0xFF.toByte(), 0x00.toByte(), // LOGICAL_MAXIMUM (255)
+        0x75.toByte(), 0x08.toByte(),       //   REPORT_SIZE (8)
+        0x95.toByte(), 0x01.toByte(),       //   REPORT_COUNT (1)
+        0x81.toByte(), 0x02.toByte(),       //   INPUT (Data,Var,Abs)
         0xC0.toByte()                       // END_COLLECTION
     )
 

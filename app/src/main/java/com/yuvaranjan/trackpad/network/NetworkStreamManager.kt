@@ -34,6 +34,7 @@ class NetworkStreamManager {
         const val PKT_STYLUS: Byte = 5
         const val PKT_KEY: Byte = 7
         const val PKT_TEXT: Byte = 8
+        const val PKT_GAMEPAD: Byte = 9
 
         const val SHORTCUT_WIN_TAB: Byte = 1
         const val SHORTCUT_WIN_D: Byte = 2
@@ -396,6 +397,24 @@ class NetworkStreamManager {
                 if (isAbsolute) flags = flags or 0x08
                 byteBuffer.put(flags.toByte())
                 dispatchPayload(8)
+            }
+        }
+    }
+
+    fun sendGamepad(steering: Float, throttle: Float, brake: Float, buttons: Int) {
+        executor.execute {
+            ensureConnected()
+            synchronized(buffer) {
+                byteBuffer.clear()
+                byteBuffer.put(PKT_GAMEPAD)
+                val clampedSteering = (steering.coerceIn(-1.0f, 1.0f) * 32767f).toInt().toShort()
+                val clampedThrottle = (throttle.coerceIn(0.0f, 1.0f) * 255f).toInt().toByte()
+                val clampedBrake = (brake.coerceIn(0.0f, 1.0f) * 255f).toInt().toByte()
+                byteBuffer.putShort(clampedSteering)
+                byteBuffer.put(clampedThrottle)
+                byteBuffer.put(clampedBrake)
+                byteBuffer.putShort(buttons.toShort())
+                dispatchPayload(7)
             }
         }
     }

@@ -43,6 +43,7 @@ class BluetoothHidManager(private val context: Context) {
     // Pre-allocated reusable buffers
     private val mouseBuffer = ByteArray(5)
     private val keyboardBuffer = ByteArray(8)
+    private val gamepadBuffer = ByteArray(6)
     private val executor = Executors.newSingleThreadExecutor()
 
     private val serviceListener = object : BluetoothProfile.ServiceListener {
@@ -109,6 +110,11 @@ class BluetoothHidManager(private val context: Context) {
                 HidConstants.REPORT_ID_KEYBOARD -> {
                     synchronized(keyboardBuffer) {
                         hidDevice?.replyReport(device, type, id, keyboardBuffer)
+                    }
+                }
+                HidConstants.REPORT_ID_GAMEPAD -> {
+                    synchronized(gamepadBuffer) {
+                        hidDevice?.replyReport(device, type, id, gamepadBuffer)
                     }
                 }
             }
@@ -205,6 +211,25 @@ class BluetoothHidManager(private val context: Context) {
             keyboardBuffer[7] = 0
 
             return proxy.sendReport(device, HidConstants.REPORT_ID_KEYBOARD, keyboardBuffer)
+        }
+    }
+
+    /**
+     * Send low-latency Gamepad report (16 buttons, steering X-axis, throttle, brake).
+     */
+    fun sendGamepadReport(steering: Short, throttle: Byte, brake: Byte, buttons: Int): Boolean {
+        val device = connectedHost ?: return false
+        val proxy = hidDevice ?: return false
+
+        synchronized(gamepadBuffer) {
+            gamepadBuffer[0] = (buttons and 0xFF).toByte()
+            gamepadBuffer[1] = ((buttons shr 8) and 0xFF).toByte()
+            gamepadBuffer[2] = (steering.toInt() and 0xFF).toByte()
+            gamepadBuffer[3] = ((steering.toInt() shr 8) and 0xFF).toByte()
+            gamepadBuffer[4] = throttle
+            gamepadBuffer[5] = brake
+
+            return proxy.sendReport(device, HidConstants.REPORT_ID_GAMEPAD, gamepadBuffer)
         }
     }
 

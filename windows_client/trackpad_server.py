@@ -151,6 +151,92 @@ PKT_SHORTCUT = 4
 PKT_STYLUS = 5
 PKT_KEY = 7
 PKT_TEXT = 8
+PKT_GAMEPAD = 9
+
+# Virtual Gamepad Support (XInput / Xbox 360 emulation via vgamepad)
+try:
+    import vgamepad as vg
+    virtual_gamepad = vg.VX360Gamepad()
+    has_vgamepad = True
+    print("[+] Virtual Xbox 360 controller emulation loaded (via vgamepad)")
+except Exception:
+    virtual_gamepad = None
+    has_vgamepad = False
+
+# Keyboard fallback state for racing / gamepad controls
+gamepad_kb_state = {
+    "throttle": False,
+    "brake": False,
+    "steer_left": False,
+    "steer_right": False,
+    "handbrake": False,
+    "nitro": False,
+    "shift_up": False,
+    "shift_down": False
+}
+
+VK_W = 0x57
+VK_S = 0x53
+VK_A = 0x41
+VK_D = 0x44
+VK_E = 0x45
+VK_Q = 0x51
+
+def handle_gamepad_packet(data):
+    if len(data) < 7:
+        return
+    _, steering, throttle, brake, buttons = struct.unpack(">BhBBH", data[:7])
+
+    if has_vgamepad and virtual_gamepad:
+        # Steering mapped to Left Stick X (-32767 to 32767)
+        virtual_gamepad.left_joystick(x_value=steering, y_value=0)
+        # Throttle mapped to Right Trigger (0 to 255)
+        virtual_gamepad.right_trigger(value=throttle)
+        # Brake mapped to Left Trigger (0 to 255)
+        virtual_gamepad.left_trigger(value=brake)
+
+        # Buttons bitmask
+        btn_map = [
+            (0x0001, vg.XUSB_BUTTON.XUSB_GAMEPAD_A),
+            (0x0002, vg.XUSB_BUTTON.XUSB_GAMEPAD_B),
+            (0x0004, vg.XUSB_BUTTON.XUSB_GAMEPAD_X),
+            (0x0008, vg.XUSB_BUTTON.XUSB_GAMEPAD_Y),
+            (0x0010, vg.XUSB_BUTTON.XUSB_GAMEPAD_LEFT_SHOULDER),
+            (0x0020, vg.XUSB_BUTTON.XUSB_GAMEPAD_RIGHT_SHOULDER),
+            (0x0100, vg.XUSB_BUTTON.XUSB_GAMEPAD_BACK),
+            (0x0200, vg.XUSB_BUTTON.XUSB_GAMEPAD_START),
+        ]
+        for mask, xbtn in btn_map:
+            if buttons & mask:
+                virtual_gamepad.press_button(button=xbtn)
+            else:
+                virtual_gamepad.release_button(button=xbtn)
+        virtual_gamepad.update()
+    else:
+        # Keyboard fallback mode (WASD + Space + Shift + Q/E)
+        want_throttle = throttle > 50
+        want_brake = brake > 50
+        want_left = steering < -8000
+        want_right = steering > 8000
+        want_handbrake = (buttons & 0x0400) != 0
+        want_nitro = (buttons & 0x0800) != 0
+        want_shift_up = (buttons & 0x0020) != 0
+        want_shift_down = (buttons & 0x0010) != 0
+
+        def sync_key(key_vk, current_flag_name, desired_state):
+            if desired_state != gamepad_kb_state[current_flag_name]:
+                flags = 0 if desired_state else KEYEVENTF_KEYUP
+                user32.keybd_event(key_vk, 0, flags, 0)
+                gamepad_kb_state[current_flag_name] = desired_state
+
+        sync_key(VK_W, "throttle", want_throttle)
+        sync_key(VK_S, "brake", want_brake)
+        sync_key(VK_A, "steer_left", want_left)
+        sync_key(VK_D, "steer_right", want_right)
+        sync_key(VK_SPACE, "handbrake", want_handbrake)
+        sync_key(VK_SHIFT, "nitro", want_nitro)
+        sync_key(VK_E, "shift_up", want_shift_up)
+        sync_key(VK_Q, "shift_down", want_shift_down)
 
 # Shortcut IDs
 SHORTCUT_WIN_TAB = 1
@@ -391,6 +477,9 @@ def handle_packet(data, mode_name, client_ip=None):
             text = data[3:3+text_len].decode("utf-8", errors="ignore")
             send_unicode_text(text)
 
+    elif pkt_type == PKT_GAMEPAD and len(data) >= 7:
+        handle_gamepad_packet(data)
+
     now = time.time()
     stats["pkt_count"] += 1
     stats["last_mode"] = mode_name
@@ -423,7 +512,8 @@ def tcp_client_handler(conn, addr):
         PKT_CLICK: 3,
         PKT_SHORTCUT: 4,
         PKT_STYLUS: 8,
-        PKT_KEY: 4
+        PKT_KEY: 4,
+        PKT_GAMEPAD: 7
     }
 
     try:
