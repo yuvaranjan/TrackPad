@@ -1,9 +1,11 @@
 package com.yuvaranjan.trackpad
+
 import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -23,10 +25,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,17 +49,25 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.yuvaranjan.trackpad.hid.BluetoothHidService
 import com.yuvaranjan.trackpad.input.CentroidGestureEngine
+import com.yuvaranjan.trackpad.input.GyroSteeringEngine
+import com.yuvaranjan.trackpad.input.RemoteType
+import com.yuvaranjan.trackpad.network.NetworkStreamManager
+import com.yuvaranjan.trackpad.ui.GamepadControllerScreen
+import com.yuvaranjan.trackpad.ui.RemoteSettingsSheet
+import com.yuvaranjan.trackpad.ui.SteeringWheelScreen
 import com.yuvaranjan.trackpad.ui.TrackpadSlate
 import com.yuvaranjan.trackpad.ui.theme.TrackPadTheme
-
-import com.yuvaranjan.trackpad.network.NetworkStreamManager
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
     private val networkManager = NetworkStreamManager()
     private var hidService: BluetoothHidService? by mutableStateOf(null)
     private var gestureEngine: CentroidGestureEngine? by mutableStateOf(null)
+    private var steeringEngine: GyroSteeringEngine? by mutableStateOf(null)
     private var hasPermissions by mutableStateOf(false)
+    private var currentRemoteType by mutableStateOf(RemoteType.TRACKPAD)
+    private var isSettingsVisible by mutableStateOf(false)
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -75,14 +90,23 @@ class MainActivity : ComponentActivity() {
                 networkManager = networkManager,
                 scope = lifecycleScope
             )
+            steeringEngine = GyroSteeringEngine(
+                context = this@MainActivity,
+                hidManager = boundService.hidManager,
+                networkManager = networkManager,
+                scope = lifecycleScope
+            )
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             hidService = null
             gestureEngine = null
+            steeringEngine?.stop()
+            steeringEngine = null
         }
     }
 
+    @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -101,12 +125,74 @@ class MainActivity : ComponentActivity() {
             TrackPadTheme {
                 val service = hidService
                 val engine = gestureEngine
+                val sEngine = steeringEngine
 
-                if (hasPermissions && service != null && engine != null) {
-                    TrackpadSlate(
-                        hidManager = service.hidManager,
-                        gestureEngine = engine
-                    )
+                if (hasPermissions && service != null && engine != null && sEngine != null) {
+                    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                    val scope = rememberCoroutineScope()
+
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        when (currentRemoteType) {
+                            RemoteType.TRACKPAD -> {
+                                TrackpadSlate(
+                                    hidManager = service.hidManager,
+                                    gestureEngine = engine,
+                                    onOpenSettings = { isSettingsVisible = true }
+                                )
+                            }
+                            RemoteType.STEERING_WHEEL -> {
+                                SteeringWheelScreen(
+                                    steeringEngine = sEngine,
+                                    onOpenSettings = { isSettingsVisible = true }
+                                )
+                            }
+                            RemoteType.GAMEPAD -> {
+                                GamepadControllerScreen(
+                                    hidManager = service.hidManager,
+                                    networkManager = networkManager,
+                                    onOpenSettings = { isSettingsVisible = true }
+                                )
+                            }
+                        }
+
+                        if (isSettingsVisible) {
+                            val connectionStatus by service.hidManager.connectionStatus.collectAsState()
+                            val hostDeviceName by service.hidManager.hostDeviceName.collectAsState()
+                            val serverHostName by engine.networkManager.serverHostName.collectAsState()
+                            val isDiscovered by engine.networkManager.isDiscovered.collectAsState()
+
+                            ModalBottomSheet(
+                                onDismissRequest = { isSettingsVisible = false },
+                                sheetState = sheetState,
+                                containerColor = Color(0xFF101012),
+                                contentColor = Color.White
+                            ) {
+                                RemoteSettingsSheet(
+                                    connectionStatus = connectionStatus,
+                                    btHostName = hostDeviceName,
+                                    serverHostName = serverHostName,
+                                    isDiscovered = isDiscovered,
+                                    gestureEngine = engine,
+                                    steeringEngine = sEngine,
+                                    currentRemoteType = currentRemoteType,
+                                    onRemoteTypeChange = { newType ->
+                                        setRemoteType(newType)
+                                    },
+                                    currentTransportMode = engine.mode,
+                                    onTransportModeChange = { newMode ->
+                                        engine.mode = newMode
+                                    },
+                                    onClose = {
+                                        scope.launch { sheetState.hide() }.invokeOnCompletion {
+                                            if (!sheetState.isVisible) {
+                                                isSettingsVisible = false
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
                 } else if (!hasPermissions) {
                     PermissionRequestScreen(
                         onRequestPermissions = { checkAndRequestPermissions() }
@@ -127,6 +213,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    private fun setRemoteType(newType: RemoteType) {
+        currentRemoteType = newType
+        requestedOrientation = when (newType) {
+            RemoteType.TRACKPAD -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            RemoteType.STEERING_WHEEL, RemoteType.GAMEPAD -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
     }
 
@@ -175,6 +269,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        steeringEngine?.stop()
         networkManager.close()
         if (hidService != null) {
             unbindService(serviceConnection)
