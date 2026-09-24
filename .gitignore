@@ -1,0 +1,37 @@
+# Android & Gradle
+.gradle/
+build/
+*/build/
+app/build/
+.idea/
+.kotlin/
+*.iml
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyc
+*.pyo
+*.pyd
+.venv/
+venv/
+ENV/
+env/
+
+# Environment and Secrets
+.env
+*.key
+*.keystore
+*.jks
+
+# OS and Temporary files
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+*.bak
