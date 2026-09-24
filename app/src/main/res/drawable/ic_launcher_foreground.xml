@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Matte Dark Trackpad Slate Body -->
+    <path
+        android:fillColor="#151620"
+        android:strokeColor="#2C2F42"
+        android:strokeWidth="1.5"
+        android:pathData="M32,30h44a10,10 0 0,1 10,10v34a10,10 0 0,1 -10,10h-44a10,10 0 0,1 -10,-10v-34a10,10 0 0,1 10,-10z" />
+
+    <!-- Luminous Neon Cyan Slate Top Edge -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.2"
+        android:strokeLineCap="round"
+        android:pathData="M38,30h32" />
+
+    <!-- Left Edge Thumb Scroll Rail -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#0A84FF"
+        android:strokeWidth="2.5"
+        android:strokeLineCap="round"
+        android:pathData="M27,42v22" />
+
+    <!-- Right Edge Thumb Scroll Rail -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="2.5"
+        android:strokeLineCap="round"
+        android:pathData="M81,42v22" />
+
+    <!-- Tactile Touch Wave Ripples -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#1F3647"
+        android:strokeWidth="1.0"
+        android:pathData="M52,53m-13,0a13,13 0,1 1,26 0a13,13 0,1 1,-26 0" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.2"
+        android:pathData="M52,53m-6.5,0a6.5,6.5 0,1 1,13 0a6.5,6.5 0,1 1,-13 0" />
+
+    <!-- Central Precision Cursor Glow Core -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M52,53m-2.2,0a2.2,2.2 0,1 1,4.4 0a2.2,2.2 0,1 1,-4.4 0" />
+
+    <!-- S Pen Stylus Body & Nib (Indicating S Pen Digitizer Support) -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#BF5AF2"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:pathData="M77,29L67,39" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:pathData="M66,40L63.5,42.5" />
+    <path
+        android:fillColor="#00E5FF"
+        android:pathData="M63,43m-1.2,0a1.2,1.2 0,1 1,2.4 0a1.2,1.2 0,1 1,-2.4 0" />
+</vector>
