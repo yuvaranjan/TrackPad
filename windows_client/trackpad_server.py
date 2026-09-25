@@ -178,6 +178,7 @@ try:
     import vgamepad as vg
     virtual_gamepad = vg.VX360Gamepad()
     has_vgamepad = True
+    virtual_gamepad.update()
     print("[+] Virtual Xbox 360 controller emulation loaded (via vgamepad)")
     try:
         virtual_gamepad.register_notification(callback_function=vigem_notification_callback)

@@ -83,6 +83,18 @@ fun GamepadControllerScreen(
         )
     }
 
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        dispatch(
+            hidManager = hidManager,
+            networkManager = networkManager,
+            stickX = 0f,
+            stickY = 0f,
+            throttle = 0f,
+            brake = 0f,
+            buttons = 0
+        )
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
