@@ -10,5 +10,9 @@ echo.
 echo Launching Windows Receiver with System Tray Icon...
 echo (You can close this window after launching or run 'run_tray_app.vbs' silently)
 echo.
-py trackpad_server.py
+if exist ".venv\Scripts\python.exe" (
+    ".venv\Scripts\python.exe" trackpad_server.py
+) else (
+    py trackpad_server.py
+)
 pause

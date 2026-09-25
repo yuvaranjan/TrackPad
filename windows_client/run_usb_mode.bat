@@ -23,5 +23,9 @@ if exist "%ADB%" (
 echo.
 echo Launching Windows Receiver...
 echo.
-py trackpad_server.py
+if exist ".venv\Scripts\python.exe" (
+    ".venv\Scripts\python.exe" trackpad_server.py
+) else (
+    py trackpad_server.py
+)
 pause
