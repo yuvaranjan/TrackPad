@@ -40,13 +40,7 @@ class GyroSteeringEngine(
     private val rotationSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
         ?: sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
 
-    private val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-        vm?.defaultVibrator
-    } else {
-        @Suppress("DEPRECATION")
-        context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-    }
+    private val vibrator: Vibrator? = HapticHelper.getVibrator(context)
 
     var hapticsEnabled: Boolean = true
     var pedalMode: PedalInputMode = PedalInputMode.ANALOG_SLIDE
@@ -246,9 +240,10 @@ class GyroSteeringEngine(
         val brk = _brake.value
         val btns = activeButtonsMask
 
-        // Wi-Fi or USB Cable transport
+        // Wi-Fi or USB Cable transport (stickX = steer, stickY = 0)
         networkManager.sendGamepad(
-            steering = steer,
+            stickX = steer,
+            stickY = 0f,
             throttle = throt,
             brake = brk,
             buttons = btns
@@ -259,7 +254,8 @@ class GyroSteeringEngine(
         val throtByte = (throt * 255f).toInt().toByte()
         val brkByte = (brk * 255f).toInt().toByte()
         hidManager.sendGamepadReport(
-            steering = steerShort,
+            stickX = steerShort,
+            stickY = 0,
             throttle = throtByte,
             brake = brkByte,
             buttons = btns
@@ -267,38 +263,17 @@ class GyroSteeringEngine(
     }
 
     private fun performHapticSnap() {
-        if (!hapticsEnabled || vibrator == null) return
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
-            } else {
-                @Suppress("DEPRECATION")
-                vibrator.vibrate(10)
-            }
-        } catch (_: Exception) {}
+        if (!hapticsEnabled) return
+        HapticHelper.centerSnap(vibrator)
     }
 
     private fun performHapticShift() {
-        if (!hapticsEnabled || vibrator == null) return
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK))
-            } else {
-                @Suppress("DEPRECATION")
-                vibrator.vibrate(25)
-            }
-        } catch (_: Exception) {}
+        if (!hapticsEnabled) return
+        HapticHelper.gearShift(vibrator)
     }
 
     private fun performHapticClick() {
-        if (!hapticsEnabled || vibrator == null) return
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
-            } else {
-                @Suppress("DEPRECATION")
-                vibrator.vibrate(8)
-            }
-        } catch (_: Exception) {}
+        if (!hapticsEnabled) return
+        HapticHelper.click(vibrator)
     }
 }

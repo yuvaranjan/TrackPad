@@ -50,6 +50,7 @@ import androidx.lifecycle.lifecycleScope
 import com.yuvaranjan.trackpad.hid.BluetoothHidService
 import com.yuvaranjan.trackpad.input.CentroidGestureEngine
 import com.yuvaranjan.trackpad.input.GyroSteeringEngine
+import com.yuvaranjan.trackpad.input.HapticHelper
 import com.yuvaranjan.trackpad.input.RemoteType
 import com.yuvaranjan.trackpad.network.NetworkStreamManager
 import com.yuvaranjan.trackpad.ui.GamepadControllerScreen
@@ -118,6 +119,15 @@ class MainActivity : ComponentActivity() {
 
         // Acquire Android low-latency Wi-Fi and multicast locks for zero-jitter wireless streaming
         networkManager.acquireWifiLocks(this)
+
+        val vibrator = HapticHelper.getVibrator(this)
+        networkManager.onRumbleReceived = { largeMotor, smallMotor ->
+            val intensity = maxOf(largeMotor, smallMotor)
+            if (intensity > 0) {
+                val durationMs = (intensity * 120L / 255L).coerceIn(30L, 140L)
+                HapticHelper.rumble(vibrator, durationMs = durationMs)
+            }
+        }
 
         checkAndRequestPermissions()
 

@@ -58,6 +58,9 @@ fun GamepadControllerScreen(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val vibrator = remember { com.yuvaranjan.trackpad.input.HapticHelper.getVibrator(context) }
+
     var buttonsMask by remember { mutableIntStateOf(0) }
     var leftStickX by remember { mutableFloatStateOf(0f) }
     var leftStickY by remember { mutableFloatStateOf(0f) }
@@ -65,11 +68,15 @@ fun GamepadControllerScreen(
     var leftTrigger by remember { mutableFloatStateOf(0f) }
 
     fun updateButton(mask: Int, isDown: Boolean) {
+        if (isDown) {
+            com.yuvaranjan.trackpad.input.HapticHelper.click(vibrator)
+        }
         buttonsMask = if (isDown) buttonsMask or mask else buttonsMask and mask.inv()
         dispatch(
             hidManager = hidManager,
             networkManager = networkManager,
-            steering = leftStickX,
+            stickX = leftStickX,
+            stickY = leftStickY,
             throttle = rightTrigger,
             brake = leftTrigger,
             buttons = buttonsMask
@@ -179,11 +186,12 @@ fun GamepadControllerScreen(
                         VirtualJoystick(
                             onMove = { x, y ->
                                 leftStickX = x
-                                leftStickY = y
+                                leftStickY = -y // Invert screen Y so dragging UP is positive Y (+32767)
                                 dispatch(
                                     hidManager = hidManager,
                                     networkManager = networkManager,
-                                    steering = leftStickX,
+                                    stickX = leftStickX,
+                                    stickY = leftStickY,
                                     throttle = rightTrigger,
                                     brake = leftTrigger,
                                     buttons = buttonsMask
@@ -214,16 +222,18 @@ fun GamepadControllerScreen(
 private fun dispatch(
     hidManager: BluetoothHidManager,
     networkManager: NetworkStreamManager,
-    steering: Float,
+    stickX: Float,
+    stickY: Float,
     throttle: Float,
     brake: Float,
     buttons: Int
 ) {
-    networkManager.sendGamepad(steering, throttle, brake, buttons)
-    val s = (steering * 32767f).toInt().toShort()
+    networkManager.sendGamepad(stickX, stickY, throttle, brake, buttons)
+    val sx = (stickX * 32767f).toInt().toShort()
+    val sy = (stickY * 32767f).toInt().toShort()
     val t = (throttle * 255f).toInt().toByte()
     val b = (brake * 255f).toInt().toByte()
-    hidManager.sendGamepadReport(s, t, b, buttons)
+    hidManager.sendGamepadReport(sx, sy, t, b, buttons)
 }
 
 @Composable
@@ -231,8 +241,11 @@ private fun VirtualJoystick(
     onMove: (Float, Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val vibrator = remember { com.yuvaranjan.trackpad.input.HapticHelper.getVibrator(context) }
     var thumbOffset by remember { mutableStateOf(Offset.Zero) }
     val maxRadiusPx = 80f
+    var wasAtEdge by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -243,6 +256,7 @@ private fun VirtualJoystick(
             .pointerInput(Unit) {
                 detectDragGestures(
                     onDragStart = { offset ->
+                        com.yuvaranjan.trackpad.input.HapticHelper.click(vibrator)
                         val center = Offset(size.width / 2f, size.height / 2f)
                         val delta = offset - center
                         val dist = delta.getDistance()
@@ -256,6 +270,13 @@ private fun VirtualJoystick(
                         change.consume()
                         val newOffset = thumbOffset + dragAmount
                         val dist = newOffset.getDistance()
+                        val isEdge = dist >= maxRadiusPx * 0.95f
+                        if (isEdge && !wasAtEdge) {
+                            com.yuvaranjan.trackpad.input.HapticHelper.click(vibrator)
+                            wasAtEdge = true
+                        } else if (!isEdge) {
+                            wasAtEdge = false
+                        }
                         val clamped = if (dist > maxRadiusPx) {
                             newOffset * (maxRadiusPx / dist)
                         } else newOffset
@@ -263,10 +284,12 @@ private fun VirtualJoystick(
                         onMove(clamped.x / maxRadiusPx, clamped.y / maxRadiusPx)
                     },
                     onDragEnd = {
+                        wasAtEdge = false
                         thumbOffset = Offset.Zero
                         onMove(0f, 0f)
                     },
                     onDragCancel = {
+                        wasAtEdge = false
                         thumbOffset = Offset.Zero
                         onMove(0f, 0f)
                     }

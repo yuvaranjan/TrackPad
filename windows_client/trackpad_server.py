@@ -152,6 +152,26 @@ PKT_STYLUS = 5
 PKT_KEY = 7
 PKT_TEXT = 8
 PKT_GAMEPAD = 9
+PKT_RUMBLE = 10
+
+# Active client handles for bidirectional feedback (e.g. game force-feedback rumble)
+active_udp_sock = None
+active_client_addr = None
+active_client_tcp = None
+
+def vigem_notification_callback(client, target, large_motor, small_motor, led_number, user_data):
+    """Sends XInput force-feedback rumble to the phone over UDP/TCP."""
+    pkt = struct.pack(">BBB", PKT_RUMBLE, large_motor, small_motor)
+    if active_client_tcp:
+        try:
+            active_client_tcp.sendall(pkt)
+        except Exception:
+            pass
+    if active_client_addr and active_udp_sock:
+        try:
+            active_udp_sock.sendto(pkt, active_client_addr)
+        except Exception:
+            pass
 
 # Virtual Gamepad Support (XInput / Xbox 360 emulation via vgamepad)
 try:
@@ -159,7 +179,12 @@ try:
     virtual_gamepad = vg.VX360Gamepad()
     has_vgamepad = True
     print("[+] Virtual Xbox 360 controller emulation loaded (via vgamepad)")
-except Exception:
+    try:
+        virtual_gamepad.register_notification(callback_function=vigem_notification_callback)
+        print("[+] Force-feedback rumble notification callback registered")
+    except Exception as e:
+        print(f"[*] Rumble notification notice: {e}")
+except Exception as e:
     virtual_gamepad = None
     has_vgamepad = False
 
@@ -183,13 +208,17 @@ VK_E = 0x45
 VK_Q = 0x51
 
 def handle_gamepad_packet(data):
-    if len(data) < 7:
+    if len(data) >= 9:
+        _, stick_x, stick_y, throttle, brake, buttons = struct.unpack(">BhhBBH", data[:9])
+    elif len(data) >= 7:
+        _, stick_x, throttle, brake, buttons = struct.unpack(">BhBBH", data[:7])
+        stick_y = 0
+    else:
         return
-    _, steering, throttle, brake, buttons = struct.unpack(">BhBBH", data[:7])
 
     if has_vgamepad and virtual_gamepad:
-        # Steering mapped to Left Stick X (-32767 to 32767)
-        virtual_gamepad.left_joystick(x_value=steering, y_value=0)
+        # Full 2D Left Joystick: X (-32767 to 32767) and Y (-32767 to 32767)
+        virtual_gamepad.left_joystick(x_value=stick_x, y_value=stick_y)
         # Throttle mapped to Right Trigger (0 to 255)
         virtual_gamepad.right_trigger(value=throttle)
         # Brake mapped to Left Trigger (0 to 255)
@@ -214,10 +243,10 @@ def handle_gamepad_packet(data):
         virtual_gamepad.update()
     else:
         # Keyboard fallback mode (WASD + Space + Shift + Q/E)
-        want_throttle = throttle > 50
-        want_brake = brake > 50
-        want_left = steering < -8000
-        want_right = steering > 8000
+        want_throttle = throttle > 50 or stick_y > 8000
+        want_brake = brake > 50 or stick_y < -8000
+        want_left = stick_x < -8000
+        want_right = stick_x > 8000
         want_handbrake = (buttons & 0x0400) != 0
         want_nitro = (buttons & 0x0800) != 0
         want_shift_up = (buttons & 0x0020) != 0
@@ -498,7 +527,8 @@ def handle_packet(data, mode_name, client_ip=None):
 
 # TCP Server for USB Cable Mode (ADB reverse)
 def tcp_client_handler(conn, addr):
-    global stats
+    global stats, active_client_tcp
+    active_client_tcp = conn
     print(f"\n[+] Phone connected via USB Cable (TCP from {addr[0]}:{addr[1]})")
     conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     stats["status_text"] = f"Connected via USB ({addr[0]})"
@@ -513,7 +543,7 @@ def tcp_client_handler(conn, addr):
         PKT_SHORTCUT: 4,
         PKT_STYLUS: 8,
         PKT_KEY: 4,
-        PKT_GAMEPAD: 7
+        PKT_GAMEPAD: 9
     }
 
     try:
@@ -558,6 +588,7 @@ def tcp_client_handler(conn, addr):
     except Exception:
         pass
     finally:
+        active_client_tcp = None
         conn.close()
         stats["status_text"] = "Waiting for phone..."
         stats["last_mode"] = "Idle"
@@ -585,13 +616,14 @@ def run_tcp_server(port):
 
 # UDP Server for Wi-Fi Mode & Auto-Discovery
 def run_udp_server(port):
-    global stats
+    global stats, active_udp_sock, active_client_addr
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
     try:
         sock.bind(("0.0.0.0", port))
+        active_udp_sock = sock
     except Exception as e:
         print(f"[!] UDP listener error on port {port}: {e}")
         return
@@ -601,6 +633,8 @@ def run_udp_server(port):
             data, addr = sock.recvfrom(2048)
             if not data:
                 continue
+
+            active_client_addr = addr
 
             # Auto-Discovery Request from Phone
             if data.startswith(b"TRACKPAD_DISCOVER"):

@@ -35,6 +35,7 @@ class NetworkStreamManager {
         const val PKT_KEY: Byte = 7
         const val PKT_TEXT: Byte = 8
         const val PKT_GAMEPAD: Byte = 9
+        const val PKT_RUMBLE: Byte = 10
 
         const val SHORTCUT_WIN_TAB: Byte = 1
         const val SHORTCUT_WIN_D: Byte = 2
@@ -78,6 +79,10 @@ class NetworkStreamManager {
 
     private var wifiLock: WifiManager.WifiLock? = null
     private var multicastLock: WifiManager.MulticastLock? = null
+
+    var onRumbleReceived: ((largeMotor: Int, smallMotor: Int) -> Unit)? = null
+    private var udpReceiverThread: Thread? = null
+    private var tcpReceiverThread: Thread? = null
 
     private val executor = Executors.newSingleThreadExecutor()
     private val discoveryExecutor = Executors.newSingleThreadExecutor()
@@ -229,6 +234,7 @@ class NetworkStreamManager {
             sock.sendBufferSize = 65536
             tcpSocket = sock
             tcpOutputStream = sock.getOutputStream()
+            startTcpReceiver(sock)
             _serverHostName.value = "Connected via USB (127.0.0.1)"
             Log.d(TAG, "Connected to Windows PC via USB Cable (TCP 127.0.0.1:$targetPort)")
         } catch (e: Exception) {
@@ -236,15 +242,66 @@ class NetworkStreamManager {
         }
     }
 
+    private fun startTcpReceiver(socket: Socket) {
+        tcpReceiverThread?.interrupt()
+        tcpReceiverThread = Thread {
+            try {
+                val input = socket.getInputStream()
+                val header = ByteArray(3)
+                while (!socket.isClosed && !Thread.currentThread().isInterrupted) {
+                    var read = 0
+                    while (read < 3) {
+                        val count = input.read(header, read, 3 - read)
+                        if (count < 0) return@Thread
+                        read += count
+                    }
+                    if (header[0] == PKT_RUMBLE) {
+                        val large = header[1].toInt() and 0xFF
+                        val small = header[2].toInt() and 0xFF
+                        onRumbleReceived?.invoke(large, small)
+                    }
+                }
+            } catch (_: Exception) {}
+        }.apply {
+            isDaemon = true
+            name = "TrackPad-TcpReceiver"
+            start()
+        }
+    }
+
     private fun connectUdp() {
         try {
-            udpSocket = DatagramSocket().apply {
+            val sock = DatagramSocket().apply {
                 sendBufferSize = 65536
             }
+            udpSocket = sock
             resolvedAddress = InetAddress.getByName(targetHost)
+            startUdpReceiver(sock)
             Log.d(TAG, "Configured UDP socket to $targetHost:$targetPort")
         } catch (e: Exception) {
             Log.e(TAG, "UDP address resolution failed: ${e.message}")
+        }
+    }
+
+    private fun startUdpReceiver(socket: DatagramSocket) {
+        udpReceiverThread?.interrupt()
+        udpReceiverThread = Thread {
+            val recvBuf = ByteArray(32)
+            val packet = DatagramPacket(recvBuf, recvBuf.size)
+            try {
+                while (!socket.isClosed && !Thread.currentThread().isInterrupted) {
+                    socket.receive(packet)
+                    if (packet.length >= 3 && recvBuf[0] == PKT_RUMBLE) {
+                        val large = recvBuf[1].toInt() and 0xFF
+                        val small = recvBuf[2].toInt() and 0xFF
+                        onRumbleReceived?.invoke(large, small)
+                    }
+                }
+            } catch (_: Exception) {}
+        }.apply {
+            isDaemon = true
+            name = "TrackPad-UdpReceiver"
+            start()
         }
     }
 
@@ -401,22 +458,28 @@ class NetworkStreamManager {
         }
     }
 
-    fun sendGamepad(steering: Float, throttle: Float, brake: Float, buttons: Int) {
+    fun sendGamepad(stickX: Float, stickY: Float, throttle: Float, brake: Float, buttons: Int) {
         executor.execute {
             ensureConnected()
             synchronized(buffer) {
                 byteBuffer.clear()
                 byteBuffer.put(PKT_GAMEPAD)
-                val clampedSteering = (steering.coerceIn(-1.0f, 1.0f) * 32767f).toInt().toShort()
+                val clampedX = (stickX.coerceIn(-1.0f, 1.0f) * 32767f).toInt().toShort()
+                val clampedY = (stickY.coerceIn(-1.0f, 1.0f) * 32767f).toInt().toShort()
                 val clampedThrottle = (throttle.coerceIn(0.0f, 1.0f) * 255f).toInt().toByte()
                 val clampedBrake = (brake.coerceIn(0.0f, 1.0f) * 255f).toInt().toByte()
-                byteBuffer.putShort(clampedSteering)
+                byteBuffer.putShort(clampedX)
+                byteBuffer.putShort(clampedY)
                 byteBuffer.put(clampedThrottle)
                 byteBuffer.put(clampedBrake)
                 byteBuffer.putShort(buttons.toShort())
-                dispatchPayload(7)
+                dispatchPayload(9)
             }
         }
+    }
+
+    fun sendGamepad(steering: Float, throttle: Float, brake: Float, buttons: Int) {
+        sendGamepad(stickX = steering, stickY = 0f, throttle = throttle, brake = brake, buttons = buttons)
     }
 
     private fun dispatchPayload(length: Int) {
@@ -443,6 +506,16 @@ class NetworkStreamManager {
     }
 
     private fun closeSockets() {
+        try {
+            tcpReceiverThread?.interrupt()
+        } catch (_: Exception) {}
+        tcpReceiverThread = null
+
+        try {
+            udpReceiverThread?.interrupt()
+        } catch (_: Exception) {}
+        udpReceiverThread = null
+
         try {
             tcpOutputStream?.close()
             tcpSocket?.close()

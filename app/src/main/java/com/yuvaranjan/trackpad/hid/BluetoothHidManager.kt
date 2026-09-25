@@ -43,7 +43,7 @@ class BluetoothHidManager(private val context: Context) {
     // Pre-allocated reusable buffers
     private val mouseBuffer = ByteArray(5)
     private val keyboardBuffer = ByteArray(8)
-    private val gamepadBuffer = ByteArray(6)
+    private val gamepadBuffer = ByteArray(8)
     private val executor = Executors.newSingleThreadExecutor()
 
     private val serviceListener = object : BluetoothProfile.ServiceListener {
@@ -215,23 +215,41 @@ class BluetoothHidManager(private val context: Context) {
     }
 
     /**
-     * Send low-latency Gamepad report (16 buttons, steering X-axis, throttle, brake).
+     * Send low-latency Gamepad report (16 buttons, 2D analog stick X & Y, brake, throttle).
      */
-    fun sendGamepadReport(steering: Short, throttle: Byte, brake: Byte, buttons: Int): Boolean {
+    fun sendGamepadReport(
+        stickX: Short,
+        stickY: Short,
+        throttle: Byte,
+        brake: Byte,
+        buttons: Int
+    ): Boolean {
         val device = connectedHost ?: return false
         val proxy = hidDevice ?: return false
 
         synchronized(gamepadBuffer) {
             gamepadBuffer[0] = (buttons and 0xFF).toByte()
             gamepadBuffer[1] = ((buttons shr 8) and 0xFF).toByte()
-            gamepadBuffer[2] = (steering.toInt() and 0xFF).toByte()
-            gamepadBuffer[3] = ((steering.toInt() shr 8) and 0xFF).toByte()
-            gamepadBuffer[4] = throttle
-            gamepadBuffer[5] = brake
+            gamepadBuffer[2] = (stickX.toInt() and 0xFF).toByte()
+            gamepadBuffer[3] = ((stickX.toInt() shr 8) and 0xFF).toByte()
+            gamepadBuffer[4] = (stickY.toInt() and 0xFF).toByte()
+            gamepadBuffer[5] = ((stickY.toInt() shr 8) and 0xFF).toByte()
+            gamepadBuffer[6] = brake
+            gamepadBuffer[7] = throttle
 
             return proxy.sendReport(device, HidConstants.REPORT_ID_GAMEPAD, gamepadBuffer)
         }
     }
+
+    /**
+     * Backward-compatible 1D steering overload (maps steering to stickX, stickY=0).
+     */
+    fun sendGamepadReport(
+        steering: Short,
+        throttle: Byte,
+        brake: Byte,
+        buttons: Int
+    ): Boolean = sendGamepadReport(stickX = steering, stickY = 0, throttle = throttle, brake = brake, buttons = buttons)
 
     /**
      * Helper to press and release a shortcut combo asynchronously on the worker thread.
