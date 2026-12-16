@@ -312,9 +312,51 @@ def get_local_ip():
         s.connect(('8.8.8.8', 80))
         ip = s.getsockname()[0]
         s.close()
-        return ip
+        if ip and not ip.startswith("127."):
+            return ip
     except Exception:
-        return "127.0.0.1"
+        pass
+    try:
+        host = socket.gethostname()
+        for ip in socket.gethostbyname_ex(host)[2]:
+            if not ip.startswith("127.") and not ip.startswith("169.254."):
+                return ip
+    except Exception:
+        pass
+    return "127.0.0.1"
+
+def get_broadcast_addresses():
+    """Computes all possible broadcast addresses for the local networks."""
+    addrs = {"255.255.255.255"}
+    try:
+        ip = get_local_ip()
+        if ip and ip != "127.0.0.1":
+            parts = ip.split(".")
+            if len(parts) == 4:
+                addrs.add(f"{parts[0]}.{parts[1]}.{parts[2]}.255")
+    except Exception:
+        pass
+    return list(addrs)
+
+def run_udp_beacon(port):
+    """Periodically broadcasts a discovery announcement so phones on the network can discover the PC immediately."""
+    b_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    b_sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    b_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    while True:
+        try:
+            now = time.time()
+            # Broadcast announcement beacon every 2 seconds when idle
+            if stats["last_mode"] != "Wi-Fi" or (now - stats["last_pkt_time"] > 3.0):
+                beacon_msg = f"TRACKPAD_BEACON:{HOSTNAME}:{port}".encode("utf-8")
+                for b_addr in get_broadcast_addresses():
+                    try:
+                        b_sock.sendto(beacon_msg, (b_addr, port))
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        time.sleep(2.0)
 
 LOCAL_IP = get_local_ip()
 HOSTNAME = socket.gethostname()
@@ -652,11 +694,15 @@ def run_udp_server(port):
             break
 
 def watchdog_thread():
-    """Periodically resets status to Idle if no packets arrive for 4 seconds, and ensures held Alt is released."""
-    global stats, is_alt_held, last_alt_hold_time
+    """Periodically resets status to Idle if no packets arrive for 4 seconds, refreshes IP, and ensures held Alt is released."""
+    global stats, is_alt_held, last_alt_hold_time, LOCAL_IP
+    tick = 0
     while True:
         time.sleep(1)
         now = time.time()
+        tick += 1
+        if tick % 5 == 0:
+            LOCAL_IP = get_local_ip()
         if is_alt_held and (now - last_alt_hold_time > 3.0):
             release_alt_tab_if_needed()
         if stats["last_pkt_time"] > 0 and (now - stats["last_pkt_time"] > 4.0):
@@ -664,7 +710,7 @@ def watchdog_thread():
             stats["last_mode"] = "Idle"
             stats["current_hz"] = 0.0
             if tray_icon:
-                tray_icon.title = "OLED Trackpad: Waiting for phone..."
+                tray_icon.title = f"OLED Trackpad: Waiting for phone... ({LOCAL_IP}:{PORT})"
 
 def setup_tray():
     global tray_icon
@@ -739,6 +785,14 @@ def setup_tray():
     return tray_icon
 
 def main():
+    no_tray = "--no-tray" in sys.argv
+    if "--no-whisper-safe" in sys.argv:
+        config["open_whisper_safe_mode"] = False
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except Exception:
+        pass
+
     print("=" * 65)
     print("      OLED Trackpad - Windows Companion Receiver")
     print("=" * 65)
@@ -757,10 +811,13 @@ def main():
     t_udp = threading.Thread(target=run_udp_server, args=(PORT,), daemon=True)
     t_udp.start()
 
+    t_beacon = threading.Thread(target=run_udp_beacon, args=(PORT,), daemon=True)
+    t_beacon.start()
+
     t_watchdog = threading.Thread(target=watchdog_thread, daemon=True)
     t_watchdog.start()
 
-    tray = setup_tray()
+    tray = None if no_tray else setup_tray()
     if tray:
         print("[+] System tray icon initialized. Running in notification area.")
         try:
@@ -768,12 +825,17 @@ def main():
         except KeyboardInterrupt:
             tray.stop()
     else:
-        print("[*] Running in console mode. Press Ctrl+C to stop.")
+        if no_tray:
+            print("[+] Running in headless background mode (no system tray icon).")
+        else:
+            print("[*] Running in console mode. Press Ctrl+C to stop.")
         try:
             while True:
                 time.sleep(1)
         except KeyboardInterrupt:
             print("\nReceiver stopped.")
+        finally:
+            release_alt_tab_if_needed()
 
 if __name__ == "__main__":
     main()

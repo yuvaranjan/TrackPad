@@ -29,22 +29,28 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.yuvaranjan.trackpad.BuildConfig
 import com.yuvaranjan.trackpad.hid.ConnectionStatus
 import com.yuvaranjan.trackpad.input.CentroidGestureEngine
 import com.yuvaranjan.trackpad.input.GyroSteeringEngine
 import com.yuvaranjan.trackpad.input.PedalInputMode
 import com.yuvaranjan.trackpad.input.RemoteType
 import com.yuvaranjan.trackpad.input.TrackpadMode
+import com.yuvaranjan.trackpad.update.AppUpdateManager
+import com.yuvaranjan.trackpad.update.UpdateState
+import kotlinx.coroutines.launch
 
 @Composable
 fun RemoteSettingsSheet(
@@ -58,15 +64,37 @@ fun RemoteSettingsSheet(
     onRemoteTypeChange: (RemoteType) -> Unit,
     currentTransportMode: TrackpadMode,
     onTransportModeChange: (TrackpadMode) -> Unit,
+    updateManager: AppUpdateManager,
     onClose: () -> Unit
 ) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val updateState by updateManager.state.collectAsState()
     var haptics by remember { mutableStateOf(gestureEngine.hapticsEnabled) }
     var naturalScroll by remember { mutableStateOf(gestureEngine.naturalScroll) }
     var pointerSpeed by remember { mutableFloatStateOf(gestureEngine.pointerSensitivity) }
     var scrollSpeed by remember { mutableFloatStateOf(gestureEngine.scrollSensitivity) }
     var desktopSwitchEnabled by remember { mutableStateOf(gestureEngine.desktopSwitchGestureEnabled) }
     var altTabSensitivity by remember { mutableFloatStateOf(gestureEngine.altTabSensitivityDp) }
-    var manualIp by remember { mutableStateOf(gestureEngine.networkManager.targetHost) }
+    
+    val discoveredIp by gestureEngine.networkManager.discoveredIp.collectAsState()
+    val isScanning by gestureEngine.networkManager.isScanning.collectAsState()
+    val initialIp = remember {
+        val currentTarget = gestureEngine.networkManager.targetHost
+        if (currentTarget.isNotBlank() && currentTarget != "127.0.0.1") {
+            currentTarget
+        } else {
+            gestureEngine.networkManager.discoveredIp.value ?: ""
+        }
+    }
+    var manualIp by remember { mutableStateOf(initialIp) }
+
+    androidx.compose.runtime.LaunchedEffect(discoveredIp) {
+        if (!discoveredIp.isNullOrBlank() && manualIp.isBlank()) {
+            manualIp = discoveredIp!!
+        }
+    }
+
     var edgeScrollEnabled by remember { mutableStateOf(gestureEngine.edgeScrollingEnabled) }
 
     // Steering wheel settings
@@ -558,13 +586,36 @@ fun RemoteSettingsSheet(
         // SECTION 5: WI-FI MANUAL IP (when in Wi-Fi mode)
         if (currentTransportMode == TrackpadMode.WIFI) {
             Spacer(modifier = Modifier.height(24.dp))
-            Text(
-                text = "WI-FI SERVER ADDRESS",
-                color = Color(0xFF8E8E93),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.1.sp
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "WI-FI SERVER ADDRESS",
+                    color = Color(0xFF8E8E93),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.1.sp
+                )
+                Button(
+                    onClick = { gestureEngine.networkManager.startAutoDiscovery() },
+                    enabled = !isScanning,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF24242A),
+                        disabledContainerColor = Color(0xFF1E1E22)
+                    ),
+                    shape = RoundedCornerShape(6.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = if (isScanning) "Searching..." else "⟳ Rescan",
+                        color = if (isScanning) Color(0xFF8E8E93) else Color(0xFF0A84FF),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(8.dp))
 
             Row(
@@ -581,6 +632,13 @@ fun RemoteSettingsSheet(
                         .background(Color(0xFF121215), RoundedCornerShape(8.dp))
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
+                    if (manualIp.isEmpty()) {
+                        Text(
+                            text = "Auto-discovering (or enter IP)",
+                            color = Color(0xFF55555C),
+                            fontSize = 13.sp
+                        )
+                    }
                     BasicTextField(
                         value = manualIp,
                         onValueChange = { manualIp = it },
@@ -602,6 +660,82 @@ fun RemoteSettingsSheet(
                 ) {
                     Text("Connect", color = Color.White, fontSize = 13.sp)
                 }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        // APP UPDATES SECTION
+        Text(
+            text = "APP UPDATES",
+            color = Color(0xFF8E8E93),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.1.sp
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF19191C), RoundedCornerShape(12.dp))
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "TrackPad v${BuildConfig.VERSION_NAME}",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                val statusLabel = when (val s = updateState) {
+                    is UpdateState.Idle -> "Auto-updates from GitHub Releases"
+                    is UpdateState.Checking -> "Checking GitHub Releases..."
+                    is UpdateState.UpToDate -> "You're on the latest version"
+                    is UpdateState.Available -> "Update available: v${s.release.versionName}"
+                    is UpdateState.Downloading -> "Downloading ${(s.progress * 100).toInt()}%..."
+                    is UpdateState.ReadyToInstall -> "v${s.release.versionName} ready to install"
+                    is UpdateState.Error -> s.message
+                }
+                Text(
+                    text = statusLabel,
+                    color = if (updateState is UpdateState.Error) Color(0xFFFF453A) else Color(0xFF77777E),
+                    fontSize = 11.sp
+                )
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            val isBusy = updateState is UpdateState.Checking || updateState is UpdateState.Downloading
+            Button(
+                onClick = {
+                    when (val s = updateState) {
+                        is UpdateState.Available -> coroutineScope.launch {
+                            updateManager.downloadAndInstall(context, s.release)
+                        }
+                        is UpdateState.ReadyToInstall -> updateManager.installApk(context, s.apkFile)
+                        else -> coroutineScope.launch {
+                            updateManager.checkForUpdate(silent = false)
+                        }
+                    }
+                },
+                enabled = !isBusy,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF0A84FF),
+                    disabledContainerColor = Color(0xFF24242A)
+                ),
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                val btnText = when (updateState) {
+                    is UpdateState.Checking -> "Checking..."
+                    is UpdateState.Available -> "Update"
+                    is UpdateState.Downloading -> "Downloading..."
+                    is UpdateState.ReadyToInstall -> "Install"
+                    else -> "Check"
+                }
+                Text(text = btnText, color = Color.White, fontSize = 12.sp)
             }
         }
 

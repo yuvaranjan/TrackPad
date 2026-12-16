@@ -1,6 +1,10 @@
 package com.yuvaranjan.trackpad.network
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.util.Log
@@ -10,22 +14,29 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.io.OutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.NetworkInterface
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class TransportMode {
     WIFI_UDP,
     USB_TCP
 }
 
-class NetworkStreamManager {
+class NetworkStreamManager(private var appContext: Context? = null) {
 
     companion object {
         private const val TAG = "NetworkStreamManager"
         const val DEFAULT_PORT = 8989
         const val USB_HOST = "127.0.0.1"
+
+        private const val PREFS_NAME = "trackpad_network_prefs"
+        private const val KEY_SAVED_IP = "saved_wifi_ip"
+        private const val KEY_SAVED_HOST = "saved_wifi_host"
 
         const val PKT_MOVE: Byte = 1
         const val PKT_WHEEL: Byte = 2
@@ -49,12 +60,13 @@ class NetworkStreamManager {
 
         private const val DISCOVER_REQ = "TRACKPAD_DISCOVER"
         private const val DISCOVER_ACK_PREFIX = "TRACKPAD_OFFER:"
+        private const val BEACON_PREFIX = "TRACKPAD_BEACON:"
     }
 
     var transportMode: TransportMode = TransportMode.WIFI_UDP
         private set
 
-    var targetHost: String = USB_HOST
+    var targetHost: String = ""
     var targetPort: Int = DEFAULT_PORT
 
     private val _serverHostName = MutableStateFlow<String?>("Searching for PC...")
@@ -69,6 +81,11 @@ class NetworkStreamManager {
     private val _isDiscovered = MutableStateFlow(false)
     val isDiscovered: StateFlow<Boolean> = _isDiscovered.asStateFlow()
 
+    private val _isScanning = MutableStateFlow(false)
+    val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
+
+    private val isDiscoveringActive = AtomicBoolean(false)
+
     // UDP resources (for Wi-Fi)
     private var udpSocket: DatagramSocket? = null
     private var resolvedAddress: InetAddress? = null
@@ -79,6 +96,7 @@ class NetworkStreamManager {
 
     private var wifiLock: WifiManager.WifiLock? = null
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     var onRumbleReceived: ((largeMotor: Int, smallMotor: Int) -> Unit)? = null
     private var udpReceiverThread: Thread? = null
@@ -93,26 +111,95 @@ class NetworkStreamManager {
     private val udpPacket = DatagramPacket(buffer, buffer.size)
 
     init {
-        // Start in Wi-Fi UDP mode with auto-discovery
+        appContext?.let { attachContext(it) }
+    }
+
+    fun attachContext(context: Context) {
+        val appCtx = context.applicationContext
+        this.appContext = appCtx
+        loadSavedPreferences()
+        acquireWifiLocks(appCtx)
+        registerNetworkCallback(appCtx)
         startAutoDiscovery()
+    }
+
+    private fun loadSavedPreferences() {
+        val ctx = appContext ?: return
+        try {
+            val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val savedIp = prefs.getString(KEY_SAVED_IP, null)
+            val savedHost = prefs.getString(KEY_SAVED_HOST, null)
+            if (!savedIp.isNullOrBlank()) {
+                _discoveredIp.value = savedIp
+                _discoveredHost.value = savedHost
+                if (transportMode == TransportMode.WIFI_UDP) {
+                    targetHost = savedIp
+                    _serverHostName.value = "${savedHost ?: "PC"} ($savedIp)"
+                    _isDiscovered.value = true
+                    reconnect()
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Error loading saved network preferences: ${e.message}")
+        }
+    }
+
+    private fun persistDiscovered(ip: String, host: String) {
+        val ctx = appContext ?: return
+        try {
+            val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putString(KEY_SAVED_IP, ip)
+                .putString(KEY_SAVED_HOST, host)
+                .apply()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error persisting discovered host: ${e.message}")
+        }
+    }
+
+    private fun registerNetworkCallback(context: Context) {
+        try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val request = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+
+            networkCallback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    Log.d(TAG, "Wi-Fi network connected. Triggering auto-discovery...")
+                    startAutoDiscovery()
+                }
+
+                override fun onLost(network: Network) {
+                    Log.d(TAG, "Wi-Fi network disconnected.")
+                }
+            }
+            cm.registerNetworkCallback(request, networkCallback!!)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to register network callback: ${e.message}")
+        }
     }
 
     fun acquireWifiLocks(context: Context) {
         try {
             val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                wifiLock = wifiManager?.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "TrackPad:WifiLowLatencyLock")
-            } else {
-                @Suppress("DEPRECATION")
-                wifiLock = wifiManager?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "TrackPad:WifiHighPerfLock")
+            if (wifiLock == null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    wifiLock = wifiManager?.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "TrackPad:WifiLowLatencyLock")
+                } else {
+                    @Suppress("DEPRECATION")
+                    wifiLock = wifiManager?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "TrackPad:WifiHighPerfLock")
+                }
+                wifiLock?.setReferenceCounted(false)
+                wifiLock?.acquire()
             }
-            wifiLock?.setReferenceCounted(false)
-            wifiLock?.acquire()
 
-            multicastLock = wifiManager?.createMulticastLock("TrackPad:MulticastLock")
-            multicastLock?.setReferenceCounted(false)
-            multicastLock?.acquire()
-            Log.d(TAG, "Low-latency Wi-Fi and multicast locks acquired")
+            if (multicastLock == null) {
+                multicastLock = wifiManager?.createMulticastLock("TrackPad:MulticastLock")
+                multicastLock?.setReferenceCounted(false)
+                multicastLock?.acquire()
+            }
+            Log.d(TAG, "Low-latency Wi-Fi and multicast locks active")
         } catch (e: Exception) {
             Log.w(TAG, "Failed to acquire wifi locks: ${e.message}")
         }
@@ -132,6 +219,7 @@ class NetworkStreamManager {
                 _serverHostName.value = "$host ($savedIp)"
                 reconnect()
             } else {
+                targetHost = ""
                 _serverHostName.value = "Searching for PC..."
                 startAutoDiscovery()
             }
@@ -139,10 +227,14 @@ class NetworkStreamManager {
     }
 
     fun setManualWifiIp(ip: String, port: Int = DEFAULT_PORT) {
-        targetHost = ip.trim()
+        val cleanIp = ip.trim()
+        if (cleanIp.isBlank()) return
+        targetHost = cleanIp
         targetPort = port
-        _discoveredIp.value = targetHost
-        _serverHostName.value = "Wi-Fi ($targetHost)"
+        _discoveredIp.value = cleanIp
+        _serverHostName.value = "Wi-Fi ($cleanIp)"
+        _isDiscovered.value = true
+        persistDiscovered(cleanIp, "PC")
         transportMode = TransportMode.WIFI_UDP
         reconnect()
     }
@@ -151,7 +243,7 @@ class NetworkStreamManager {
         val list = mutableListOf<InetAddress>()
         try {
             list.add(InetAddress.getByName("255.255.255.255"))
-            val interfaces = java.net.NetworkInterface.getNetworkInterfaces()
+            val interfaces = NetworkInterface.getNetworkInterfaces()
             while (interfaces.hasMoreElements()) {
                 val iface = interfaces.nextElement()
                 if (iface.isLoopback || !iface.isUp) continue
@@ -166,52 +258,138 @@ class NetworkStreamManager {
         return list.distinct()
     }
 
+    private fun getLocalWifiIp(): String? {
+        try {
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+            while (interfaces.hasMoreElements()) {
+                val iface = interfaces.nextElement()
+                if (iface.isLoopback || !iface.isUp) continue
+                for (addr in iface.inetAddresses) {
+                    if (!addr.isLoopbackAddress && addr is Inet4Address) {
+                        val host = addr.hostAddress ?: continue
+                        if (!host.startsWith("127.")) {
+                            return host
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return null
+    }
+
+    private fun sweepSubnet(discSocket: DatagramSocket, pingData: ByteArray, localIp: String) {
+        try {
+            val dotIndex = localIp.lastIndexOf('.')
+            if (dotIndex <= 0) return
+            val prefix = localIp.substring(0, dotIndex + 1)
+            val localNum = localIp.substring(dotIndex + 1).toIntOrNull() ?: -1
+
+            // Sweep /24 subnet addresses 1..254 to bypass router AP broadcast filtering
+            for (i in 1..254) {
+                if (i == localNum) continue
+                try {
+                    val targetAddr = InetAddress.getByName("$prefix$i")
+                    val packet = DatagramPacket(pingData, pingData.size, targetAddr, DEFAULT_PORT)
+                    discSocket.send(packet)
+                } catch (_: Exception) {}
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Subnet sweep encountered error: ${e.message}")
+        }
+    }
+
     fun startAutoDiscovery() {
+        if (isDiscoveringActive.getAndSet(true)) {
+            return
+        }
+
+        _isScanning.value = true
+        if (transportMode == TransportMode.WIFI_UDP && !_isDiscovered.value) {
+            _serverHostName.value = "Searching for PC..."
+        }
+
         discoveryExecutor.execute {
+            var discSocket: DatagramSocket? = null
             try {
-                val discSocket = DatagramSocket().apply {
+                discSocket = DatagramSocket().apply {
                     broadcast = true
                     soTimeout = 1200
                 }
-                val pingData = DISCOVER_REQ.toByteArray(Charsets.UTF_8)
-                val broadcastAddrs = getBroadcastAddresses()
 
-                val recvBuf = ByteArray(128)
+                val pingData = DISCOVER_REQ.toByteArray(Charsets.UTF_8)
+                val recvBuf = ByteArray(256)
                 val respPacket = DatagramPacket(recvBuf, recvBuf.size)
 
-                for (attempt in 1..4) {
-                    try {
-                        for (bAddr in broadcastAddrs) {
+                var found = false
+                // Multi-round discovery cycle (Broadcast + Subnet Sweep + Beacon Listen)
+                for (round in 1..5) {
+                    if (!isDiscoveringActive.get()) break
+
+                    // 1. Send broadcast pings
+                    val broadcastAddrs = getBroadcastAddresses()
+                    for (bAddr in broadcastAddrs) {
+                        try {
                             val pingPacket = DatagramPacket(pingData, pingData.size, bAddr, DEFAULT_PORT)
                             discSocket.send(pingPacket)
-                        }
+                        } catch (_: Exception) {}
+                    }
 
-                        discSocket.receive(respPacket)
-                        val msg = String(respPacket.data, 0, respPacket.length, Charsets.UTF_8)
-                        if (msg.startsWith(DISCOVER_ACK_PREFIX)) {
-                            val hostName = msg.substringAfter(DISCOVER_ACK_PREFIX).trim()
-                            val pcIp = respPacket.address.hostAddress ?: ""
-                            Log.d(TAG, "Auto-discovered PC: $hostName at $pcIp")
+                    // 2. Perform unicast subnet sweep (crucial for routers that block UDP broadcasts)
+                    val localIp = getLocalWifiIp()
+                    if (localIp != null) {
+                        sweepSubnet(discSocket, pingData, localIp)
+                    }
 
-                            _discoveredHost.value = hostName
-                            _discoveredIp.value = pcIp
-                            _isDiscovered.value = true
+                    // 3. Listen for responses (OFFER or BEACON)
+                    val roundDeadline = System.currentTimeMillis() + 1500L
+                    while (System.currentTimeMillis() < roundDeadline) {
+                        try {
+                            discSocket.receive(respPacket)
+                            val msg = String(respPacket.data, 0, respPacket.length, Charsets.UTF_8).trim()
+                            if (msg.startsWith(DISCOVER_ACK_PREFIX) || msg.startsWith(BEACON_PREFIX)) {
+                                val hostName = when {
+                                    msg.startsWith(DISCOVER_ACK_PREFIX) -> msg.substringAfter(DISCOVER_ACK_PREFIX).trim()
+                                    msg.startsWith(BEACON_PREFIX) -> msg.substringAfter(BEACON_PREFIX).substringBefore(":").trim()
+                                    else -> "PC"
+                                }
+                                val pcIp = respPacket.address.hostAddress ?: ""
+                                if (pcIp.isNotBlank() && !pcIp.startsWith("127.")) {
+                                    Log.d(TAG, "Auto-discovered PC: $hostName at $pcIp (Round $round)")
+                                    _discoveredHost.value = hostName
+                                    _discoveredIp.value = pcIp
+                                    _isDiscovered.value = true
+                                    persistDiscovered(pcIp, hostName)
 
-                            if (transportMode == TransportMode.WIFI_UDP) {
-                                targetHost = pcIp
-                                resolvedAddress = respPacket.address
-                                _serverHostName.value = "$hostName ($pcIp)"
-                                reconnect()
+                                    if (transportMode == TransportMode.WIFI_UDP) {
+                                        targetHost = pcIp
+                                        resolvedAddress = respPacket.address
+                                        _serverHostName.value = "$hostName ($pcIp)"
+                                        reconnect()
+                                    }
+                                    found = true
+                                    break
+                                }
                             }
+                        } catch (_: Exception) {
+                            // Socket timeout on receive, advance deadline check
                             break
                         }
-                    } catch (_: Exception) {
-                        // Timeout on this attempt, retry
                     }
+
+                    if (found) break
+                    Thread.sleep(800)
                 }
-                discSocket.close()
             } catch (e: Exception) {
-                Log.w(TAG, "Discovery broadcast failed: ${e.message}")
+                Log.w(TAG, "Auto-discovery failed: ${e.message}")
+            } finally {
+                try {
+                    discSocket?.close()
+                } catch (_: Exception) {}
+                isDiscoveringActive.set(false)
+                _isScanning.value = false
+                if (transportMode == TransportMode.WIFI_UDP && !_isDiscovered.value) {
+                    _serverHostName.value = "PC Not Found (Tap Rescan)"
+                }
             }
         }
     }
@@ -530,6 +708,13 @@ class NetworkStreamManager {
     }
 
     fun close() {
+        isDiscoveringActive.set(false)
+        try {
+            val cm = appContext?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            networkCallback?.let { cm?.unregisterNetworkCallback(it) }
+        } catch (_: Exception) {}
+        networkCallback = null
+
         wifiLock?.let {
             if (it.isHeld) it.release()
         }

@@ -20,14 +20,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -58,11 +62,14 @@ import com.yuvaranjan.trackpad.ui.RemoteSettingsSheet
 import com.yuvaranjan.trackpad.ui.SteeringWheelScreen
 import com.yuvaranjan.trackpad.ui.TrackpadSlate
 import com.yuvaranjan.trackpad.ui.theme.TrackPadTheme
+import com.yuvaranjan.trackpad.update.AppUpdateManager
+import com.yuvaranjan.trackpad.update.UpdateState
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
     private val networkManager = NetworkStreamManager()
+    private val updateManager = AppUpdateManager()
     private var hidService: BluetoothHidService? by mutableStateOf(null)
     private var gestureEngine: CentroidGestureEngine? by mutableStateOf(null)
     private var steeringEngine: GyroSteeringEngine? by mutableStateOf(null)
@@ -117,8 +124,8 @@ class MainActivity : ComponentActivity() {
         // Enable immersive full-screen mode to hide status & navigation bars
         setupImmersiveFullscreen()
 
-        // Acquire Android low-latency Wi-Fi and multicast locks for zero-jitter wireless streaming
-        networkManager.acquireWifiLocks(this)
+        // Attach context to initialize preferences, acquire low-latency Wi-Fi & multicast locks, and begin auto-discovery
+        networkManager.attachContext(this)
 
         val vibrator = HapticHelper.getVibrator(this)
         networkManager.onRumbleReceived = { largeMotor, smallMotor ->
@@ -130,6 +137,10 @@ class MainActivity : ComponentActivity() {
         }
 
         checkAndRequestPermissions()
+
+        lifecycleScope.launch {
+            updateManager.checkForUpdate(silent = true)
+        }
 
         setContent {
             TrackPadTheme {
@@ -192,6 +203,7 @@ class MainActivity : ComponentActivity() {
                                     onTransportModeChange = { newMode ->
                                         engine.mode = newMode
                                     },
+                                    updateManager = updateManager,
                                     onClose = {
                                         scope.launch { sheetState.hide() }.invokeOnCompletion {
                                             if (!sheetState.isVisible) {
@@ -202,6 +214,20 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                         }
+
+                        val updateState by updateManager.state.collectAsState()
+                        UpdatePromptDialog(
+                            updateState = updateState,
+                            onDownloadAndInstall = { release ->
+                                scope.launch {
+                                    updateManager.downloadAndInstall(this@MainActivity, release)
+                                }
+                            },
+                            onInstallReady = { apkFile ->
+                                updateManager.installApk(this@MainActivity, apkFile)
+                            },
+                            onDismiss = { updateManager.dismissPrompt() }
+                        )
                     }
                 } else if (!hasPermissions) {
                     PermissionRequestScreen(
@@ -278,6 +304,11 @@ class MainActivity : ComponentActivity() {
         bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
     }
 
+    override fun onResume() {
+        super.onResume()
+        updateManager.resumePendingInstallIfPermitted(this)
+    }
+
     override fun onDestroy() {
         steeringEngine?.stop()
         networkManager.close()
@@ -332,5 +363,132 @@ private fun PermissionRequestScreen(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun UpdatePromptDialog(
+    updateState: UpdateState,
+    onDownloadAndInstall: (com.yuvaranjan.trackpad.update.ReleaseInfo) -> Unit,
+    onInstallReady: (java.io.File) -> Unit,
+    onDismiss: () -> Unit
+) {
+    when (updateState) {
+        is UpdateState.Available -> {
+            val release = updateState.release
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                containerColor = Color(0xFF19191C),
+                titleContentColor = Color.White,
+                textContentColor = Color(0xFFCCCCCC),
+                title = {
+                    Text(
+                        text = "Update Available (v${release.versionName})",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 18.sp
+                    )
+                },
+                text = {
+                    Column {
+                        Text(
+                            text = "Current: v${BuildConfig.VERSION_NAME}",
+                            color = Color(0xFF8E8E93),
+                            fontSize = 12.sp
+                        )
+                        if (release.notes.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = release.notes,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { onDownloadAndInstall(release) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0A84FF)),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Update Now", color = Color.White)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismiss) {
+                        Text("Later", color = Color(0xFF8E8E93))
+                    }
+                }
+            )
+        }
+        is UpdateState.Downloading -> {
+            val percent = (updateState.progress * 100).toInt()
+            AlertDialog(
+                onDismissRequest = {},
+                containerColor = Color(0xFF19191C),
+                titleContentColor = Color.White,
+                textContentColor = Color(0xFFCCCCCC),
+                title = {
+                    Text(
+                        text = "Downloading v${updateState.release.versionName}",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 17.sp
+                    )
+                },
+                text = {
+                    Column {
+                        LinearProgressIndicator(
+                            progress = { updateState.progress },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = Color(0xFF0A84FF),
+                            trackColor = Color(0xFF2C2C34)
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "$percent%",
+                            color = Color(0xFF8E8E93),
+                            fontSize = 12.sp
+                        )
+                    }
+                },
+                confirmButton = {}
+            )
+        }
+        is UpdateState.ReadyToInstall -> {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                containerColor = Color(0xFF19191C),
+                titleContentColor = Color.White,
+                textContentColor = Color(0xFFCCCCCC),
+                title = {
+                    Text(
+                        text = "Ready to Install",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 17.sp
+                    )
+                },
+                text = {
+                    Text(
+                        text = "v${updateState.release.versionName} is downloaded. Tap Install to launch the Android package installer.",
+                        fontSize = 13.sp
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { onInstallReady(updateState.apkFile) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF30D158)),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Install", color = Color.Black, fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismiss) {
+                        Text("Close", color = Color(0xFF8E8E93))
+                    }
+                }
+            )
+        }
+        else -> Unit
     }
 }
