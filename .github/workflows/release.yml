@@ -42,7 +42,9 @@ jobs:
           TRACKPAD_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           TRACKPAD_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           TRACKPAD_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew assembleRelease
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease
 
       - name: Prepare Release Artifacts
         run: |
