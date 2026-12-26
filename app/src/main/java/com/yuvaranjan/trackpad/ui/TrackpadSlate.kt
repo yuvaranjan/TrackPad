@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -59,7 +60,10 @@ import com.yuvaranjan.trackpad.hid.BluetoothHidManager
 import com.yuvaranjan.trackpad.hid.ConnectionStatus
 import com.yuvaranjan.trackpad.input.CentroidGestureEngine
 import com.yuvaranjan.trackpad.input.EdgeSide
+import com.yuvaranjan.trackpad.input.RemoteType
 import com.yuvaranjan.trackpad.input.TrackpadMode
+import com.yuvaranjan.trackpad.ui.components.ModeMenuPill
+import com.yuvaranjan.trackpad.ui.components.TrackPadIcons
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -67,7 +71,9 @@ import kotlinx.coroutines.launch
 fun TrackpadSlate(
     hidManager: BluetoothHidManager,
     gestureEngine: CentroidGestureEngine,
-    onOpenSettings: () -> Unit,
+    currentRemoteType: RemoteType,
+    hasUpdate: Boolean,
+    onOpenModeMenu: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val connectionStatus by hidManager.connectionStatus.collectAsState()
@@ -147,27 +153,22 @@ fun TrackpadSlate(
             }
         }
 
-        Box(
+        ModeMenuPill(
+            currentMode = currentRemoteType,
+            statusColor = dotColor,
+            hasUpdate = hasUpdate,
+            alpha = animatedIndicatorAlpha,
+            onBoundsChanged = { rect ->
+                gestureEngine.modeButtonRect = rect
+            },
+            onClick = {
+                targetIndicatorAlpha = 0.95f
+                onOpenModeMenu()
+            },
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = 20.dp, end = 20.dp)
-                .size(36.dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {
-                    targetIndicatorAlpha = 0.95f
-                    onOpenSettings()
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .alpha(animatedIndicatorAlpha)
-                    .background(dotColor, CircleShape)
-            )
-        }
+                .padding(top = 18.dp, end = 18.dp)
+        )
 
         val edgeAccentColor = when (currentMode) {
             TrackpadMode.WIFI -> Color(0xFF0A84FF)
@@ -282,9 +283,11 @@ fun TrackpadSlate(
                 },
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = "⌨️",
-                fontSize = 20.sp
+            Icon(
+                imageVector = TrackPadIcons.Keyboard,
+                contentDescription = "Keyboard",
+                tint = Color.White,
+                modifier = Modifier.size(20.dp)
             )
         }
 

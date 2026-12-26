@@ -9,6 +9,7 @@ Supports:
 import os
 import sys
 import time
+import json
 import socket
 import struct
 import ctypes
@@ -16,6 +17,10 @@ from ctypes import wintypes
 import threading
 import subprocess
 from pathlib import Path
+
+import media_controller
+import updater
+import window_manager
 
 # Windows API for direct low-overhead input injection
 user32 = ctypes.windll.user32
@@ -153,20 +158,42 @@ PKT_KEY = 7
 PKT_TEXT = 8
 PKT_GAMEPAD = 9
 PKT_RUMBLE = 10
+PKT_MEDIA_CMD = 11
+PKT_RPC = 12
 
-# Active client handles for bidirectional feedback (e.g. game force-feedback rumble)
+# Active client handles for bidirectional feedback (e.g. game force-feedback rumble & RPC)
 active_udp_sock = None
 active_client_addr = None
-active_client_tcp = None
+tcp_clients_lock = threading.Lock()
+tcp_clients: dict[socket.socket, threading.Lock] = {}
+
+
+def send_tcp_packet(conn: socket.socket, pkt: bytes) -> bool:
+    with tcp_clients_lock:
+        lock = tcp_clients.get(conn)
+    if lock is None:
+        return False
+    try:
+        with lock:
+            conn.sendall(pkt)
+        return True
+    except Exception:
+        return False
+
+
+def send_rpc_reply(conn: socket.socket, payload: dict) -> bool:
+    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    pkt = struct.pack(">BI", PKT_RPC, len(raw)) + raw
+    return send_tcp_packet(conn, pkt)
+
 
 def vigem_notification_callback(client, target, large_motor, small_motor, led_number, user_data):
     """Sends XInput force-feedback rumble to the phone over UDP/TCP."""
     pkt = struct.pack(">BBB", PKT_RUMBLE, large_motor, small_motor)
-    if active_client_tcp:
-        try:
-            active_client_tcp.sendall(pkt)
-        except Exception:
-            pass
+    with tcp_clients_lock:
+        conns = list(tcp_clients.keys())
+    for conn in conns:
+        send_tcp_packet(conn, pkt)
     if active_client_addr and active_udp_sock:
         try:
             active_udp_sock.sendto(pkt, active_client_addr)
@@ -552,6 +579,10 @@ def handle_packet(data, mode_name, client_ip=None):
     elif pkt_type == PKT_GAMEPAD and len(data) >= 7:
         handle_gamepad_packet(data)
 
+    elif pkt_type == PKT_MEDIA_CMD and len(data) >= 3:
+        _, cmd_id, val = struct.unpack(">BBB", data[:3])
+        media_controller.handle_media_command(cmd_id, val)
+
     now = time.time()
     stats["pkt_count"] += 1
     stats["last_mode"] = mode_name
@@ -568,16 +599,53 @@ def handle_packet(data, mode_name, client_ip=None):
         if tray_icon:
             tray_icon.title = f"OLED Trackpad: {stats['status_text']}"
 
-# TCP Server for USB Cable Mode (ADB reverse)
+def handle_rpc_request(conn: socket.socket, raw_bytes: bytes):
+    try:
+        req = json.loads(raw_bytes.decode("utf-8"))
+    except Exception:
+        return
+    req_type = req.get("type")
+    if req_type == "list_windows":
+        windows = window_manager.list_open_windows()
+        send_rpc_reply(conn, {"type": "windows_list", "windows": windows})
+    elif req_type == "get_icon":
+        key = str(req.get("key", ""))
+        b64 = window_manager.get_cached_icon(key)
+        if b64:
+            send_rpc_reply(conn, {"type": "icon_data", "key": key, "pngBase64": b64})
+    elif req_type == "window_action":
+        hwnd = int(req.get("hwnd", 0))
+        action = str(req.get("action", "focus"))
+        window_manager.perform_window_action(hwnd, action)
+        time.sleep(0.06)
+        windows = window_manager.list_open_windows()
+        send_rpc_reply(conn, {"type": "windows_list", "windows": windows})
+    elif req_type == "get_media_state":
+        state = media_controller.get_media_state()
+        send_rpc_reply(conn, {"type": "media_state", **state})
+    elif req_type == "set_volume":
+        level = int(req.get("level", 50))
+        media_controller.set_volume(level)
+        state = media_controller.get_media_state()
+        send_rpc_reply(conn, {"type": "media_state", **state})
+    elif req_type == "toggle_mute":
+        media_controller.toggle_mute()
+        state = media_controller.get_media_state()
+        send_rpc_reply(conn, {"type": "media_state", **state})
+
+
+# TCP Server for USB Cable Mode (ADB reverse) & Wi-Fi Control RPC
 def tcp_client_handler(conn, addr):
-    global stats, active_client_tcp
-    active_client_tcp = conn
-    print(f"\n[+] Phone connected via USB Cable (TCP from {addr[0]}:{addr[1]})")
+    global stats
+    with tcp_clients_lock:
+        tcp_clients[conn] = threading.Lock()
+    print(f"\n[+] TCP client connected from {addr[0]}:{addr[1]}")
     conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-    stats["status_text"] = f"Connected via USB ({addr[0]})"
-    stats["last_mode"] = "USB Cable"
-    if tray_icon:
-        tray_icon.title = f"OLED Trackpad: Connected via USB"
+    if addr[0] in ("127.0.0.1", "::1"):
+        stats["status_text"] = f"Connected via USB ({addr[0]})"
+        stats["last_mode"] = "USB Cable"
+        if tray_icon:
+            tray_icon.title = "OLED Trackpad: Connected via USB"
 
     lengths = {
         PKT_MOVE: 6,
@@ -586,7 +654,8 @@ def tcp_client_handler(conn, addr):
         PKT_SHORTCUT: 4,
         PKT_STYLUS: 8,
         PKT_KEY: 4,
-        PKT_GAMEPAD: 9
+        PKT_GAMEPAD: 9,
+        PKT_MEDIA_CMD: 3,
     }
 
     try:
@@ -595,6 +664,25 @@ def tcp_client_handler(conn, addr):
             if not type_byte:
                 break
             pkt_type = type_byte[0]
+
+            if pkt_type == PKT_RPC:
+                len_bytes = bytearray()
+                while len(len_bytes) < 4:
+                    chunk = conn.recv(4 - len(len_bytes))
+                    if not chunk:
+                        return
+                    len_bytes.extend(chunk)
+                rpc_len = struct.unpack(">I", len_bytes)[0]
+                if rpc_len <= 0 or rpc_len > 2_000_000:
+                    return
+                body = bytearray()
+                while len(body) < rpc_len:
+                    chunk = conn.recv(rpc_len - len(body))
+                    if not chunk:
+                        return
+                    body.extend(chunk)
+                threading.Thread(target=handle_rpc_request, args=(conn, bytes(body)), daemon=True).start()
+                continue
 
             if pkt_type == PKT_TEXT:
                 len_bytes = bytearray()
@@ -631,13 +719,15 @@ def tcp_client_handler(conn, addr):
     except Exception:
         pass
     finally:
-        active_client_tcp = None
+        with tcp_clients_lock:
+            tcp_clients.pop(conn, None)
         conn.close()
-        stats["status_text"] = "Waiting for phone..."
-        stats["last_mode"] = "Idle"
-        if tray_icon:
-            tray_icon.title = "OLED Trackpad: Waiting for phone..."
-        print(f"\n[-] Phone disconnected from USB")
+        if addr[0] in ("127.0.0.1", "::1"):
+            stats["status_text"] = "Waiting for phone..."
+            stats["last_mode"] = "Idle"
+            if tray_icon:
+                tray_icon.title = "OLED Trackpad: Waiting for phone..."
+        print(f"\n[-] TCP client disconnected ({addr[0]}:{addr[1]})")
 
 def run_tcp_server(port):
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -759,8 +849,52 @@ def setup_tray():
             pass
         os._exit(0)
 
+    available_update = {"release": None}
+
+    def on_check_update(icon, item):
+        rel = available_update["release"]
+        if rel:
+            if icon:
+                icon.notify(f"Updating to v{rel['version']}...", "OLED Trackpad")
+            def _do_apply():
+                try:
+                    if updater.apply_update(rel, Path(__file__).resolve().parent):
+                        on_restart(icon, item)
+                except Exception as e:
+                    if icon:
+                        icon.notify(f"Update failed: {e}", "OLED Trackpad")
+            threading.Thread(target=_do_apply, daemon=True).start()
+        else:
+            def _do_check():
+                try:
+                    found = updater.check_for_update()
+                    if found:
+                        available_update["release"] = found
+                        if icon:
+                            icon.notify(f"Update v{found['version']} available! Click again to install.", "OLED Trackpad")
+                    else:
+                        if icon:
+                            icon.notify(f"You're on the latest version (v{updater.APP_VERSION}).", "OLED Trackpad")
+                except Exception as e:
+                    if icon:
+                        icon.notify(f"Update check failed: {e}", "OLED Trackpad")
+            threading.Thread(target=_do_check, daemon=True).start()
+
+    def _startup_update_check():
+        time.sleep(3.0)
+        try:
+            found = updater.check_for_update()
+            if found:
+                available_update["release"] = found
+                if tray_icon:
+                    tray_icon.notify(f"Update v{found['version']} available in tray menu.", "OLED Trackpad")
+        except Exception:
+            pass
+
+    threading.Thread(target=_startup_update_check, daemon=True).start()
+
     menu = pystray.Menu(
-        pystray.MenuItem("OLED Trackpad Receiver", None, enabled=False),
+        pystray.MenuItem(f"OLED Trackpad v{updater.APP_VERSION}", None, enabled=False),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem(lambda text: f"Status: {stats['status_text']}", None, enabled=False),
         pystray.MenuItem(lambda text: f"PC IP: {LOCAL_IP}:{PORT} (Click to Copy)", on_copy_ip),
@@ -777,6 +911,10 @@ def setup_tray():
             checked=lambda item: is_startup_enabled()
         ),
         pystray.Menu.SEPARATOR,
+        pystray.MenuItem(
+            lambda text: f"Update to v{available_update['release']['version']}" if available_update["release"] else "Check for Updates",
+            on_check_update
+        ),
         pystray.MenuItem("Restart", on_restart),
         pystray.MenuItem("Exit", on_exit)
     )

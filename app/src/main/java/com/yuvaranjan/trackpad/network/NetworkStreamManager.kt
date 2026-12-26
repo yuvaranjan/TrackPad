@@ -1,24 +1,33 @@
 package com.yuvaranjan.trackpad.network
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.util.Base64
 import android.util.Log
+import android.util.LruCache
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
+import java.io.InputStream
 import java.io.OutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
 import java.nio.ByteBuffer
+import java.util.Collections
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -47,6 +56,8 @@ class NetworkStreamManager(private var appContext: Context? = null) {
         const val PKT_TEXT: Byte = 8
         const val PKT_GAMEPAD: Byte = 9
         const val PKT_RUMBLE: Byte = 10
+        const val PKT_MEDIA_CMD: Byte = 11
+        const val PKT_RPC: Byte = 12
 
         const val SHORTCUT_WIN_TAB: Byte = 1
         const val SHORTCUT_WIN_D: Byte = 2
@@ -93,6 +104,26 @@ class NetworkStreamManager(private var appContext: Context? = null) {
     // TCP resources (for USB ADB reverse)
     private var tcpSocket: Socket? = null
     private var tcpOutputStream: OutputStream? = null
+
+    // Secondary Control TCP resources (for Wi-Fi RPC: Windows Dashboard & Media State)
+    private var controlTcpSocket: Socket? = null
+    private var controlTcpOutputStream: OutputStream? = null
+    private var controlReceiverThread: Thread? = null
+    private val tcpWriteLock = Any()
+
+    private val _openWindows = MutableStateFlow<List<RemoteWindowInfo>>(emptyList())
+    val openWindows: StateFlow<List<RemoteWindowInfo>> = _openWindows.asStateFlow()
+
+    private val iconCache = LruCache<String, ImageBitmap>(96)
+    private val requestedIcons = Collections.synchronizedSet(mutableSetOf<String>())
+    private val _windowIcons = MutableStateFlow<Map<String, ImageBitmap>>(emptyMap())
+    val windowIcons: StateFlow<Map<String, ImageBitmap>> = _windowIcons.asStateFlow()
+
+    private val _mediaState = MutableStateFlow(RemoteMediaState())
+    val mediaState: StateFlow<RemoteMediaState> = _mediaState.asStateFlow()
+
+    private val _isControlConnected = MutableStateFlow(false)
+    val isControlConnected: StateFlow<Boolean> = _isControlConnected.asStateFlow()
 
     private var wifiLock: WifiManager.WifiLock? = null
     private var multicastLock: WifiManager.MulticastLock? = null
@@ -424,27 +455,227 @@ class NetworkStreamManager(private var appContext: Context? = null) {
         tcpReceiverThread?.interrupt()
         tcpReceiverThread = Thread {
             try {
-                val input = socket.getInputStream()
-                val header = ByteArray(3)
-                while (!socket.isClosed && !Thread.currentThread().isInterrupted) {
-                    var read = 0
-                    while (read < 3) {
-                        val count = input.read(header, read, 3 - read)
-                        if (count < 0) return@Thread
-                        read += count
-                    }
-                    if (header[0] == PKT_RUMBLE) {
-                        val large = header[1].toInt() and 0xFF
-                        val small = header[2].toInt() and 0xFF
-                        onRumbleReceived?.invoke(large, small)
-                    }
-                }
-            } catch (_: Exception) {}
+                readTcpStreamLoop(socket, isControlChannel = false)
+            } catch (_: Exception) {
+            } finally {
+                _isControlConnected.value = false
+            }
         }.apply {
             isDaemon = true
             name = "TrackPad-TcpReceiver"
             start()
         }
+    }
+
+    private fun readTcpStreamLoop(socket: Socket, isControlChannel: Boolean) {
+        val input = socket.getInputStream()
+        while (!socket.isClosed && !Thread.currentThread().isInterrupted) {
+            val typeByte = input.read()
+            if (typeByte < 0) return
+            when (typeByte.toByte()) {
+                PKT_RUMBLE -> {
+                    val payload = readExact(input, 2) ?: return
+                    val large = payload[0].toInt() and 0xFF
+                    val small = payload[1].toInt() and 0xFF
+                    onRumbleReceived?.invoke(large, small)
+                }
+                PKT_RPC -> {
+                    val lenBytes = readExact(input, 4) ?: return
+                    val len = ByteBuffer.wrap(lenBytes).int
+                    if (len <= 0 || len > 2_000_000) return
+                    val jsonBytes = readExact(input, len) ?: return
+                    handleRpcReply(String(jsonBytes, Charsets.UTF_8))
+                }
+            }
+        }
+    }
+
+    private fun readExact(input: InputStream, count: Int): ByteArray? {
+        val buf = ByteArray(count)
+        var read = 0
+        while (read < count) {
+            val n = input.read(buf, read, count - read)
+            if (n < 0) return null
+            read += n
+        }
+        return buf
+    }
+
+    private fun handleRpcReply(jsonStr: String) {
+        try {
+            val obj = JSONObject(jsonStr)
+            when (obj.optString("type")) {
+                "windows_list" -> {
+                    val arr = obj.optJSONArray("windows") ?: return
+                    val list = ArrayList<RemoteWindowInfo>(arr.length())
+                    for (i in 0 until arr.length()) {
+                        val w = arr.getJSONObject(i)
+                        list.add(
+                            RemoteWindowInfo(
+                                hwnd = w.optLong("hwnd", 0L),
+                                title = w.optString("title", ""),
+                                app = w.optString("app", ""),
+                                iconKey = w.optString("iconKey", ""),
+                                isActive = w.optBoolean("active", false),
+                                isMinimized = w.optBoolean("minimized", false)
+                            )
+                        )
+                    }
+                    _openWindows.value = list
+                }
+                "icon_data" -> {
+                    val key = obj.optString("key", "")
+                    val b64 = obj.optString("pngBase64", "")
+                    requestedIcons.remove(key)
+                    if (key.isNotBlank() && b64.isNotBlank()) {
+                        val bytes = Base64.decode(b64, Base64.DEFAULT)
+                        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        if (bmp != null) {
+                            val imgBmp = bmp.asImageBitmap()
+                            synchronized(iconCache) {
+                                iconCache.put(key, imgBmp)
+                            }
+                            _windowIcons.value = _windowIcons.value + (key to imgBmp)
+                        }
+                    }
+                }
+                "media_state" -> {
+                    val vol = if (obj.isNull("volume")) null else obj.optInt("volume")
+                    _mediaState.value = RemoteMediaState(
+                        title = obj.optString("title", ""),
+                        artist = obj.optString("artist", ""),
+                        app = obj.optString("app", ""),
+                        isPlaying = obj.optBoolean("playing", false),
+                        volume = vol,
+                        isMuted = obj.optBoolean("muted", false)
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "RPC parse error: ${e.message}")
+        }
+    }
+
+    private fun ensureControlConnected(): OutputStream? {
+        if (transportMode == TransportMode.USB_TCP) {
+            if (tcpSocket == null || tcpSocket?.isClosed == true || tcpOutputStream == null) {
+                connectTcp()
+            }
+            val out = tcpOutputStream
+            _isControlConnected.value = out != null
+            return out
+        }
+
+        val host = targetHost
+        if (host.isBlank()) {
+            _isControlConnected.value = false
+            return null
+        }
+
+        val existing = controlTcpSocket
+        val existingOut = controlTcpOutputStream
+        if (existing != null && !existing.isClosed && existingOut != null) {
+            _isControlConnected.value = true
+            return existingOut
+        }
+
+        return try {
+            val sock = Socket()
+            sock.connect(InetSocketAddress(host, targetPort), 1500)
+            sock.tcpNoDelay = true
+            val out = sock.getOutputStream()
+            controlTcpSocket = sock
+            controlTcpOutputStream = out
+            _isControlConnected.value = true
+            controlReceiverThread?.interrupt()
+            controlReceiverThread = Thread {
+                try {
+                    readTcpStreamLoop(sock, isControlChannel = true)
+                } catch (_: Exception) {
+                } finally {
+                    _isControlConnected.value = false
+                    try { sock.close() } catch (_: Exception) {}
+                }
+            }.apply {
+                isDaemon = true
+                name = "TrackPad-ControlTcpReceiver"
+                start()
+            }
+            out
+        } catch (e: Exception) {
+            _isControlConnected.value = false
+            null
+        }
+    }
+
+    private fun sendRpc(payload: JSONObject) {
+        executor.execute {
+            val out = ensureControlConnected() ?: return@execute
+            try {
+                val raw = payload.toString().toByteArray(Charsets.UTF_8)
+                val pkt = ByteBuffer.allocate(5 + raw.size)
+                    .put(PKT_RPC)
+                    .putInt(raw.size)
+                    .put(raw)
+                    .array()
+                synchronized(tcpWriteLock) {
+                    out.write(pkt)
+                    out.flush()
+                }
+            } catch (e: Exception) {
+                _isControlConnected.value = false
+                try { controlTcpSocket?.close() } catch (_: Exception) {}
+                controlTcpSocket = null
+                controlTcpOutputStream = null
+            }
+        }
+    }
+
+    fun sendMediaCommand(cmd: Byte, value: Byte = 0) {
+        executor.execute {
+            ensureConnected()
+            synchronized(buffer) {
+                byteBuffer.clear()
+                byteBuffer.put(PKT_MEDIA_CMD)
+                byteBuffer.put(cmd)
+                byteBuffer.put(value)
+                dispatchPayload(3)
+            }
+        }
+    }
+
+    fun requestWindowsList() {
+        sendRpc(JSONObject().put("type", "list_windows"))
+    }
+
+    fun requestWindowIcon(key: String) {
+        if (key.isBlank()) return
+        synchronized(iconCache) {
+            if (iconCache.get(key) != null) return
+        }
+        if (!requestedIcons.add(key)) return
+        sendRpc(JSONObject().put("type", "get_icon").put("key", key))
+    }
+
+    fun sendWindowAction(hwnd: Long, action: String) {
+        sendRpc(
+            JSONObject()
+                .put("type", "window_action")
+                .put("hwnd", hwnd)
+                .put("action", action)
+        )
+    }
+
+    fun requestMediaState() {
+        sendRpc(JSONObject().put("type", "get_media_state"))
+    }
+
+    fun setSystemVolume(level: Int) {
+        sendRpc(JSONObject().put("type", "set_volume").put("level", level.coerceIn(0, 100)))
+    }
+
+    fun toggleSystemMute() {
+        sendRpc(JSONObject().put("type", "toggle_mute"))
     }
 
     private fun connectUdp() {
@@ -688,6 +919,19 @@ class NetworkStreamManager(private var appContext: Context? = null) {
             tcpReceiverThread?.interrupt()
         } catch (_: Exception) {}
         tcpReceiverThread = null
+
+        try {
+            controlReceiverThread?.interrupt()
+        } catch (_: Exception) {}
+        controlReceiverThread = null
+
+        try {
+            controlTcpOutputStream?.close()
+            controlTcpSocket?.close()
+        } catch (_: Exception) {}
+        controlTcpOutputStream = null
+        controlTcpSocket = null
+        _isControlConnected.value = false
 
         try {
             udpReceiverThread?.interrupt()

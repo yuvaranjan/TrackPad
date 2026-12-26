@@ -50,6 +50,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yuvaranjan.trackpad.input.GyroSteeringEngine
 import com.yuvaranjan.trackpad.input.PedalInputMode
+import com.yuvaranjan.trackpad.input.RemoteType
+import com.yuvaranjan.trackpad.ui.components.ModeMenuPill
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -58,7 +60,9 @@ import kotlin.math.sin
 @Composable
 fun SteeringWheelScreen(
     steeringEngine: GyroSteeringEngine,
-    onOpenSettings: () -> Unit,
+    statusColor: Color,
+    hasUpdate: Boolean,
+    onOpenModeMenu: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     // Automatically register/unregister motion sensors with lifecycle
@@ -191,7 +195,7 @@ fun SteeringWheelScreen(
 
                     // Nitrous Boost Button
                     ActionButtonPill(
-                        label = "⚡ NITRO",
+                        label = "NITRO",
                         isActive = isNitroActive,
                         activeColor = Color(0xFF0A84FF),
                         onStateChange = { steeringEngine.setNitro(it) },
@@ -201,11 +205,11 @@ fun SteeringWheelScreen(
             }
         }
 
-        // Top Navigation: Recenter quick button & Settings gear
+        // Top Navigation: Angle readout & Universal Mode Switcher
         Row(
             modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(end = 24.dp, top = 20.dp),
+                .align(Alignment.TopCenter)
+                .padding(top = 18.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -226,18 +230,12 @@ fun SteeringWheelScreen(
                 )
             }
 
-            // Settings gear button to switch modes or configure sensitivity
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF18181D), CircleShape)
-                    .border(1.dp, Color(0xFF2C2C36), CircleShape)
-                    .clickable { onOpenSettings() },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(text = "⚙️", fontSize = 16.sp)
-            }
+            ModeMenuPill(
+                currentMode = RemoteType.STEERING_WHEEL,
+                statusColor = statusColor,
+                hasUpdate = hasUpdate,
+                onClick = onOpenModeMenu
+            )
         }
     }
 }
@@ -333,7 +331,7 @@ private fun SteeringWheelHud(
                     fontFamily = FontFamily.Monospace
                 )
                 Text(
-                    text = "⟳ RECENTER",
+                    text = "RECENTER",
                     color = Color(0xFF0A84FF),
                     fontSize = 9.sp,
                     fontWeight = FontWeight.Bold

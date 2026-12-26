@@ -189,6 +189,7 @@ class CentroidGestureEngine(
     }
 
     var cornerExclusionRect: android.graphics.RectF? = null
+    var modeButtonRect: android.graphics.RectF? = null
     private var isIgnoredInCorner = false
 
     private fun isNetworkMode(): Boolean = mode == TrackpadMode.WIFI || mode == TrackpadMode.USB
@@ -199,6 +200,7 @@ class CentroidGestureEngine(
 
         if (action == MotionEvent.ACTION_DOWN) {
             if (cornerExclusionRect?.contains(event.x, event.y) == true ||
+                modeButtonRect?.contains(event.x, event.y) == true ||
                 keyboardExclusionRect?.contains(event.x, event.y) == true ||
                 keyboardButtonRect?.contains(event.x, event.y) == true ||
                 sPenButtonRect?.contains(event.x, event.y) == true ||

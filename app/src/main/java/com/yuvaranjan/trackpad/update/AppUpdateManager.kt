@@ -45,12 +45,22 @@ class AppUpdateManager(
         const val GITHUB_REPO = "TrackPad"
         private const val CONNECT_TIMEOUT_MS = 10_000
         private const val READ_TIMEOUT_MS = 20_000
+        private const val PREFS_NAME = "trackpad_update_prefs"
+        private const val KEY_SKIPPED_VERSION = "skipped_version"
     }
 
+    private var appContext: Context? = null
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
 
+    private val _hasAvailableUpdate = MutableStateFlow(false)
+    val hasAvailableUpdate: StateFlow<Boolean> = _hasAvailableUpdate.asStateFlow()
+
     private var pendingInstallFile: File? = null
+
+    fun attachContext(context: Context) {
+        appContext = context.applicationContext
+    }
 
     suspend fun checkForUpdate(silent: Boolean = false) {
         if (_state.value is UpdateState.Checking || _state.value is UpdateState.Downloading) return
@@ -70,9 +80,17 @@ class AppUpdateManager(
                 return@onSuccess
             }
             if (isNewerVersion(release.versionName, BuildConfig.VERSION_NAME)) {
+                _hasAvailableUpdate.value = true
+                val skipped = getSkippedVersion()
+                if (silent && skipped == release.versionName) {
+                    return@onSuccess
+                }
                 _state.value = UpdateState.Available(release)
-            } else if (!silent) {
-                _state.value = UpdateState.UpToDate
+            } else {
+                _hasAvailableUpdate.value = false
+                if (!silent) {
+                    _state.value = UpdateState.UpToDate
+                }
             }
         }.onFailure { err ->
             if (!silent) {
@@ -83,6 +101,7 @@ class AppUpdateManager(
 
     suspend fun downloadAndInstall(context: Context, release: ReleaseInfo) {
         if (_state.value is UpdateState.Downloading) return
+        clearSkippedVersion()
         _state.value = UpdateState.Downloading(release, 0f)
 
         val downloadResult = withContext(Dispatchers.IO) {
@@ -121,10 +140,39 @@ class AppUpdateManager(
         launchInstaller(context, apkFile)
     }
 
-    fun dismissPrompt() {
-        if (_state.value is UpdateState.Available || _state.value is UpdateState.Error) {
-            _state.value = UpdateState.Idle
+    fun dismissPrompt(skipVersion: String? = null) {
+        if (!skipVersion.isNullOrBlank()) {
+            setSkippedVersion(skipVersion)
         }
+        when (_state.value) {
+            is UpdateState.Available,
+            is UpdateState.ReadyToInstall,
+            is UpdateState.UpToDate,
+            is UpdateState.Error -> _state.value = UpdateState.Idle
+            else -> Unit
+        }
+    }
+
+    private fun getSkippedVersion(): String? {
+        val ctx = appContext ?: return null
+        return ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SKIPPED_VERSION, null)
+    }
+
+    private fun setSkippedVersion(version: String) {
+        val ctx = appContext ?: return
+        ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_SKIPPED_VERSION, version)
+            .apply()
+    }
+
+    private fun clearSkippedVersion() {
+        val ctx = appContext ?: return
+        ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_SKIPPED_VERSION)
+            .apply()
     }
 
     private fun launchInstaller(context: Context, apkFile: File) {
@@ -134,7 +182,7 @@ class AppUpdateManager(
             apkFile
         )
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.apk-archive")
+            setDataAndType(uri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
@@ -206,6 +254,8 @@ class AppUpdateManager(
         }
 
         val targetFile = File(updatesDir, release.apkName)
+        val tempFile = File(updatesDir, "${release.apkName}.tmp")
+        if (tempFile.exists()) tempFile.delete()
         var currentUrl = release.apkDownloadUrl
         var redirects = 0
 
@@ -236,7 +286,7 @@ class AppUpdateManager(
                 val buffer = ByteArray(16 * 1024)
 
                 conn.inputStream.use { input ->
-                    FileOutputStream(targetFile).use { output ->
+                    FileOutputStream(tempFile).use { output ->
                         while (true) {
                             val read = input.read(buffer)
                             if (read == -1) break
@@ -248,6 +298,15 @@ class AppUpdateManager(
                             }
                         }
                     }
+                }
+                if (tempFile.length() <= 0L) {
+                    tempFile.delete()
+                    throw IllegalStateException("Downloaded APK is empty")
+                }
+                if (targetFile.exists()) targetFile.delete()
+                if (!tempFile.renameTo(targetFile)) {
+                    tempFile.copyTo(targetFile, overwrite = true)
+                    tempFile.delete()
                 }
                 return targetFile
             } finally {

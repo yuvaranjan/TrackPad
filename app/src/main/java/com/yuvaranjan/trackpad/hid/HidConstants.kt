@@ -6,6 +6,16 @@ object HidConstants {
     const val REPORT_ID_MOUSE: Int = 1
     const val REPORT_ID_KEYBOARD: Int = 2
     const val REPORT_ID_GAMEPAD: Int = 3
+    const val REPORT_ID_CONSUMER: Int = 4
+
+    // Consumer Control Bitmasks (Report ID 4)
+    const val CONSUMER_PLAY_PAUSE: Byte = 0x01
+    const val CONSUMER_NEXT_TRACK: Byte = 0x02
+    const val CONSUMER_PREV_TRACK: Byte = 0x04
+    const val CONSUMER_STOP: Byte = 0x08
+    const val CONSUMER_MUTE: Byte = 0x10
+    const val CONSUMER_VOL_UP: Byte = 0x20
+    const val CONSUMER_VOL_DOWN: Byte = 0x40
 
     // Gamepad Button Bitmasks
     const val GAMEPAD_BTN_A: Int = 1 shl 0
@@ -194,6 +204,27 @@ object HidConstants {
         0x75.toByte(), 0x08.toByte(),       //   REPORT_SIZE (8)
         0x95.toByte(), 0x01.toByte(),       //   REPORT_COUNT (1)
         0x81.toByte(), 0x02.toByte(),       //   INPUT (Data,Var,Abs)
+        0xC0.toByte(),                      // END_COLLECTION
+
+        // ================= CONSUMER CONTROL (Report ID 4) for Media =================
+        0x05.toByte(), 0x0C.toByte(),       // USAGE_PAGE (Consumer Devices)
+        0x09.toByte(), 0x01.toByte(),       // USAGE (Consumer Control)
+        0xA1.toByte(), 0x01.toByte(),       // COLLECTION (Application)
+        0x85.toByte(), REPORT_ID_CONSUMER.toByte(), // REPORT_ID (4)
+        0x15.toByte(), 0x00.toByte(),       //   LOGICAL_MINIMUM (0)
+        0x25.toByte(), 0x01.toByte(),       //   LOGICAL_MAXIMUM (1)
+        0x75.toByte(), 0x01.toByte(),       //   REPORT_SIZE (1)
+        0x95.toByte(), 0x07.toByte(),       //   REPORT_COUNT (7)
+        0x09.toByte(), 0xCD.toByte(),       //   USAGE (Play/Pause)
+        0x09.toByte(), 0xB5.toByte(),       //   USAGE (Scan Next Track)
+        0x09.toByte(), 0xB6.toByte(),       //   USAGE (Scan Previous Track)
+        0x09.toByte(), 0xB7.toByte(),       //   USAGE (Stop)
+        0x09.toByte(), 0xE2.toByte(),       //   USAGE (Mute)
+        0x09.toByte(), 0xE9.toByte(),       //   USAGE (Volume Increment)
+        0x09.toByte(), 0xEA.toByte(),       //   USAGE (Volume Decrement)
+        0x81.toByte(), 0x02.toByte(),       //   INPUT (Data,Var,Abs)
+        0x95.toByte(), 0x01.toByte(),       //   REPORT_COUNT (1)
+        0x81.toByte(), 0x03.toByte(),       //   INPUT (Cnst,Var,Abs) - 1 bit padding
         0xC0.toByte()                       // END_COLLECTION
     )
 

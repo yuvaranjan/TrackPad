@@ -44,6 +44,7 @@ class BluetoothHidManager(private val context: Context) {
     private val mouseBuffer = ByteArray(5)
     private val keyboardBuffer = ByteArray(8)
     private val gamepadBuffer = ByteArray(8)
+    private val consumerBuffer = ByteArray(1)
     private val executor = Executors.newSingleThreadExecutor()
 
     private val serviceListener = object : BluetoothProfile.ServiceListener {
@@ -115,6 +116,11 @@ class BluetoothHidManager(private val context: Context) {
                 HidConstants.REPORT_ID_GAMEPAD -> {
                     synchronized(gamepadBuffer) {
                         hidDevice?.replyReport(device, type, id, gamepadBuffer)
+                    }
+                }
+                HidConstants.REPORT_ID_CONSUMER -> {
+                    synchronized(consumerBuffer) {
+                        hidDevice?.replyReport(device, type, id, consumerBuffer)
                     }
                 }
             }
@@ -355,6 +361,24 @@ class BluetoothHidManager(private val context: Context) {
             '/' -> Pair(HidConstants.KEY_SLASH, HidConstants.MODIFIER_NONE)
             '?' -> Pair(HidConstants.KEY_SLASH, HidConstants.MODIFIER_LEFT_SHIFT)
             else -> null
+        }
+    }
+
+    fun sendConsumerControl(mask: Byte) {
+        executor.execute {
+            val device = connectedHost ?: return@execute
+            val proxy = hidDevice ?: return@execute
+            synchronized(consumerBuffer) {
+                consumerBuffer[0] = mask
+                proxy.sendReport(device, HidConstants.REPORT_ID_CONSUMER, consumerBuffer)
+            }
+            try {
+                Thread.sleep(25)
+            } catch (_: InterruptedException) {}
+            synchronized(consumerBuffer) {
+                consumerBuffer[0] = 0
+                proxy.sendReport(device, HidConstants.REPORT_ID_CONSUMER, consumerBuffer)
+            }
         }
     }
 

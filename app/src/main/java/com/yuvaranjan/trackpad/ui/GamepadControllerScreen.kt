@@ -44,7 +44,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yuvaranjan.trackpad.hid.BluetoothHidManager
 import com.yuvaranjan.trackpad.hid.HidConstants
+import com.yuvaranjan.trackpad.input.RemoteType
 import com.yuvaranjan.trackpad.network.NetworkStreamManager
+import com.yuvaranjan.trackpad.ui.components.ModeMenuPill
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -55,7 +57,9 @@ import kotlin.math.sqrt
 fun GamepadControllerScreen(
     hidManager: BluetoothHidManager,
     networkManager: NetworkStreamManager,
-    onOpenSettings: () -> Unit,
+    statusColor: Color,
+    hasUpdate: Boolean,
+    onOpenModeMenu: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -143,18 +147,13 @@ fun GamepadControllerScreen(
                             updateButton(HidConstants.GAMEPAD_BTN_SELECT, isDown)
                         }
 
-                        // Settings Icon to Switch Mode
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF1A1A22), CircleShape)
-                                .border(1.dp, Color(0xFF2C2C38), CircleShape)
-                                .clickable { onOpenSettings() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(text = "⚙️", fontSize = 15.sp)
-                        }
+                        // Universal Mode Switcher Pill
+                        ModeMenuPill(
+                            currentMode = RemoteType.GAMEPAD,
+                            statusColor = statusColor,
+                            hasUpdate = hasUpdate,
+                            onClick = onOpenModeMenu
+                        )
 
                         SmallMenuButton(label = "START") { isDown ->
                             updateButton(HidConstants.GAMEPAD_BTN_START, isDown)

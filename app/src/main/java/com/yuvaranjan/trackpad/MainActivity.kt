@@ -23,7 +23,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -52,15 +54,21 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.yuvaranjan.trackpad.hid.BluetoothHidService
+import com.yuvaranjan.trackpad.hid.ConnectionStatus
 import com.yuvaranjan.trackpad.input.CentroidGestureEngine
 import com.yuvaranjan.trackpad.input.GyroSteeringEngine
 import com.yuvaranjan.trackpad.input.HapticHelper
 import com.yuvaranjan.trackpad.input.RemoteType
+import com.yuvaranjan.trackpad.input.TrackpadMode
 import com.yuvaranjan.trackpad.network.NetworkStreamManager
 import com.yuvaranjan.trackpad.ui.GamepadControllerScreen
+import com.yuvaranjan.trackpad.ui.MediaRemoteScreen
 import com.yuvaranjan.trackpad.ui.RemoteSettingsSheet
 import com.yuvaranjan.trackpad.ui.SteeringWheelScreen
 import com.yuvaranjan.trackpad.ui.TrackpadSlate
+import com.yuvaranjan.trackpad.ui.WindowDashboardScreen
+import com.yuvaranjan.trackpad.ui.components.ModeSwitcherSheetContent
+import com.yuvaranjan.trackpad.ui.theme.OledTokens
 import com.yuvaranjan.trackpad.ui.theme.TrackPadTheme
 import com.yuvaranjan.trackpad.update.AppUpdateManager
 import com.yuvaranjan.trackpad.update.UpdateState
@@ -75,6 +83,7 @@ class MainActivity : ComponentActivity() {
     private var steeringEngine: GyroSteeringEngine? by mutableStateOf(null)
     private var hasPermissions by mutableStateOf(false)
     private var currentRemoteType by mutableStateOf(RemoteType.TRACKPAD)
+    private var isModeMenuVisible by mutableStateOf(false)
     private var isSettingsVisible by mutableStateOf(false)
 
     private val permissionLauncher = registerForActivityResult(
@@ -126,6 +135,7 @@ class MainActivity : ComponentActivity() {
 
         // Attach context to initialize preferences, acquire low-latency Wi-Fi & multicast locks, and begin auto-discovery
         networkManager.attachContext(this)
+        updateManager.attachContext(this)
 
         val vibrator = HapticHelper.getVibrator(this)
         networkManager.onRumbleReceived = { largeMotor, smallMotor ->
@@ -149,64 +159,140 @@ class MainActivity : ComponentActivity() {
                 val sEngine = steeringEngine
 
                 if (hasPermissions && service != null && engine != null && sEngine != null) {
-                    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                    val modeSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                    val settingsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                     val scope = rememberCoroutineScope()
+
+                    val connectionStatus by service.hidManager.connectionStatus.collectAsState()
+                    val hostDeviceName by service.hidManager.hostDeviceName.collectAsState()
+                    val serverHostName by engine.networkManager.serverHostName.collectAsState()
+                    val isDiscovered by engine.networkManager.isDiscovered.collectAsState()
+                    val hasUpdate by updateManager.hasAvailableUpdate.collectAsState()
+
+                    val statusColor = when (engine.mode) {
+                        TrackpadMode.WIFI -> if (isDiscovered) OledTokens.Accent else OledTokens.Warning
+                        TrackpadMode.USB -> OledTokens.Warning
+                        TrackpadMode.BLUETOOTH_HID -> when (connectionStatus) {
+                            ConnectionStatus.CONNECTED -> OledTokens.Success
+                            ConnectionStatus.WAITING_FOR_HOST -> OledTokens.Warning
+                            ConnectionStatus.DISCONNECTED -> OledTokens.TextMuted
+                        }
+                    }
+
+                    val statusLabel = when (engine.mode) {
+                        TrackpadMode.WIFI -> "Wi-Fi · ${serverHostName ?: "Scanning"}"
+                        TrackpadMode.USB -> "USB · 127.0.0.1"
+                        TrackpadMode.BLUETOOTH_HID -> when (connectionStatus) {
+                            ConnectionStatus.CONNECTED -> "BT · ${hostDeviceName ?: "PC"}"
+                            ConnectionStatus.WAITING_FOR_HOST -> "BT · Advertising"
+                            ConnectionStatus.DISCONNECTED -> "BT · Disconnected"
+                        }
+                    }
 
                     Box(modifier = Modifier.fillMaxSize()) {
                         when (currentRemoteType) {
-                            RemoteType.TRACKPAD -> {
+                            RemoteType.TRACKPAD, RemoteType.SPEN -> {
                                 TrackpadSlate(
                                     hidManager = service.hidManager,
                                     gestureEngine = engine,
-                                    onOpenSettings = { isSettingsVisible = true }
+                                    currentRemoteType = currentRemoteType,
+                                    hasUpdate = hasUpdate,
+                                    onOpenModeMenu = { isModeMenuVisible = true }
+                                )
+                            }
+                            RemoteType.MEDIA -> {
+                                MediaRemoteScreen(
+                                    hidManager = service.hidManager,
+                                    networkManager = networkManager,
+                                    transportMode = engine.mode,
+                                    statusColor = statusColor,
+                                    hasUpdate = hasUpdate,
+                                    onOpenModeMenu = { isModeMenuVisible = true }
+                                )
+                            }
+                            RemoteType.WINDOWS -> {
+                                WindowDashboardScreen(
+                                    networkManager = networkManager,
+                                    transportMode = engine.mode,
+                                    statusColor = statusColor,
+                                    hasUpdate = hasUpdate,
+                                    onSwitchToWifi = { engine.mode = TrackpadMode.WIFI },
+                                    onOpenModeMenu = { isModeMenuVisible = true }
                                 )
                             }
                             RemoteType.STEERING_WHEEL -> {
                                 SteeringWheelScreen(
                                     steeringEngine = sEngine,
-                                    onOpenSettings = { isSettingsVisible = true }
+                                    statusColor = statusColor,
+                                    hasUpdate = hasUpdate,
+                                    onOpenModeMenu = { isModeMenuVisible = true }
                                 )
                             }
                             RemoteType.GAMEPAD -> {
                                 GamepadControllerScreen(
                                     hidManager = service.hidManager,
                                     networkManager = networkManager,
-                                    onOpenSettings = { isSettingsVisible = true }
+                                    statusColor = statusColor,
+                                    hasUpdate = hasUpdate,
+                                    onOpenModeMenu = { isModeMenuVisible = true }
+                                )
+                            }
+                        }
+
+                        if (isModeMenuVisible) {
+                            ModalBottomSheet(
+                                onDismissRequest = { isModeMenuVisible = false },
+                                sheetState = modeSheetState,
+                                containerColor = OledTokens.Surface,
+                                contentColor = Color.White
+                            ) {
+                                ModeSwitcherSheetContent(
+                                    currentMode = currentRemoteType,
+                                    statusLabel = statusLabel,
+                                    statusColor = statusColor,
+                                    hasUpdate = hasUpdate,
+                                    onSelectMode = { newType ->
+                                        setRemoteType(newType)
+                                        scope.launch { modeSheetState.hide() }.invokeOnCompletion {
+                                            if (!modeSheetState.isVisible) {
+                                                isModeMenuVisible = false
+                                            }
+                                        }
+                                    },
+                                    onOpenSettings = {
+                                        scope.launch { modeSheetState.hide() }.invokeOnCompletion {
+                                            if (!modeSheetState.isVisible) {
+                                                isModeMenuVisible = false
+                                                isSettingsVisible = true
+                                            }
+                                        }
+                                    }
                                 )
                             }
                         }
 
                         if (isSettingsVisible) {
-                            val connectionStatus by service.hidManager.connectionStatus.collectAsState()
-                            val hostDeviceName by service.hidManager.hostDeviceName.collectAsState()
-                            val serverHostName by engine.networkManager.serverHostName.collectAsState()
-                            val isDiscovered by engine.networkManager.isDiscovered.collectAsState()
-
                             ModalBottomSheet(
                                 onDismissRequest = { isSettingsVisible = false },
-                                sheetState = sheetState,
-                                containerColor = Color(0xFF101012),
+                                sheetState = settingsSheetState,
+                                containerColor = OledTokens.Surface,
                                 contentColor = Color.White
                             ) {
                                 RemoteSettingsSheet(
                                     connectionStatus = connectionStatus,
                                     btHostName = hostDeviceName,
                                     serverHostName = serverHostName,
-                                    isDiscovered = isDiscovered,
                                     gestureEngine = engine,
                                     steeringEngine = sEngine,
                                     currentRemoteType = currentRemoteType,
-                                    onRemoteTypeChange = { newType ->
-                                        setRemoteType(newType)
-                                    },
                                     currentTransportMode = engine.mode,
                                     onTransportModeChange = { newMode ->
                                         engine.mode = newMode
                                     },
                                     updateManager = updateManager,
                                     onClose = {
-                                        scope.launch { sheetState.hide() }.invokeOnCompletion {
-                                            if (!sheetState.isVisible) {
+                                        scope.launch { settingsSheetState.hide() }.invokeOnCompletion {
+                                            if (!settingsSheetState.isVisible) {
                                                 isSettingsVisible = false
                                             }
                                         }
@@ -226,7 +312,7 @@ class MainActivity : ComponentActivity() {
                             onInstallReady = { apkFile ->
                                 updateManager.installApk(this@MainActivity, apkFile)
                             },
-                            onDismiss = { updateManager.dismissPrompt() }
+                            onDismiss = { skipVer -> updateManager.dismissPrompt(skipVer) }
                         )
                     }
                 } else if (!hasPermissions) {
@@ -254,9 +340,12 @@ class MainActivity : ComponentActivity() {
 
     private fun setRemoteType(newType: RemoteType) {
         currentRemoteType = newType
+        gestureEngine?.setDigitizerActive(newType == RemoteType.SPEN)
         requestedOrientation = when (newType) {
-            RemoteType.TRACKPAD -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            RemoteType.STEERING_WHEEL, RemoteType.GAMEPAD -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            RemoteType.TRACKPAD, RemoteType.SPEN, RemoteType.MEDIA, RemoteType.WINDOWS ->
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            RemoteType.STEERING_WHEEL, RemoteType.GAMEPAD ->
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
     }
 
@@ -371,28 +460,28 @@ private fun UpdatePromptDialog(
     updateState: UpdateState,
     onDownloadAndInstall: (com.yuvaranjan.trackpad.update.ReleaseInfo) -> Unit,
     onInstallReady: (java.io.File) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: (skipVersion: String?) -> Unit
 ) {
     when (updateState) {
         is UpdateState.Available -> {
             val release = updateState.release
             AlertDialog(
-                onDismissRequest = onDismiss,
-                containerColor = Color(0xFF19191C),
+                onDismissRequest = { onDismiss(null) },
+                containerColor = OledTokens.SurfaceElevated,
                 titleContentColor = Color.White,
                 textContentColor = Color(0xFFCCCCCC),
                 title = {
                     Text(
-                        text = "Update Available (v${release.versionName})",
+                        text = "Update v${release.versionName}",
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 18.sp
                     )
                 },
                 text = {
-                    Column {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                         Text(
-                            text = "Current: v${BuildConfig.VERSION_NAME}",
-                            color = Color(0xFF8E8E93),
+                            text = "Installed: v${BuildConfig.VERSION_NAME}",
+                            color = OledTokens.TextSecondary,
                             fontSize = 12.sp
                         )
                         if (release.notes.isNotBlank()) {
@@ -408,15 +497,15 @@ private fun UpdatePromptDialog(
                 confirmButton = {
                     Button(
                         onClick = { onDownloadAndInstall(release) },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0A84FF)),
+                        colors = ButtonDefaults.buttonColors(containerColor = OledTokens.Accent),
                         shape = RoundedCornerShape(10.dp)
                     ) {
-                        Text("Update Now", color = Color.White)
+                        Text("Update", color = Color.White)
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = onDismiss) {
-                        Text("Later", color = Color(0xFF8E8E93))
+                    TextButton(onClick = { onDismiss(release.versionName) }) {
+                        Text("Later", color = OledTokens.TextSecondary)
                     }
                 }
             )
@@ -425,7 +514,7 @@ private fun UpdatePromptDialog(
             val percent = (updateState.progress * 100).toInt()
             AlertDialog(
                 onDismissRequest = {},
-                containerColor = Color(0xFF19191C),
+                containerColor = OledTokens.SurfaceElevated,
                 titleContentColor = Color.White,
                 textContentColor = Color(0xFFCCCCCC),
                 title = {
@@ -440,13 +529,13 @@ private fun UpdatePromptDialog(
                         LinearProgressIndicator(
                             progress = { updateState.progress },
                             modifier = Modifier.fillMaxWidth(),
-                            color = Color(0xFF0A84FF),
-                            trackColor = Color(0xFF2C2C34)
+                            color = OledTokens.Accent,
+                            trackColor = OledTokens.SurfacePressed
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = "$percent%",
-                            color = Color(0xFF8E8E93),
+                            color = OledTokens.TextSecondary,
                             fontSize = 12.sp
                         )
                     }
@@ -456,8 +545,8 @@ private fun UpdatePromptDialog(
         }
         is UpdateState.ReadyToInstall -> {
             AlertDialog(
-                onDismissRequest = onDismiss,
-                containerColor = Color(0xFF19191C),
+                onDismissRequest = { onDismiss(null) },
+                containerColor = OledTokens.SurfaceElevated,
                 titleContentColor = Color.White,
                 textContentColor = Color(0xFFCCCCCC),
                 title = {
@@ -469,22 +558,22 @@ private fun UpdatePromptDialog(
                 },
                 text = {
                     Text(
-                        text = "v${updateState.release.versionName} is downloaded. Tap Install to launch the Android package installer.",
+                        text = "v${updateState.release.versionName} is ready.",
                         fontSize = 13.sp
                     )
                 },
                 confirmButton = {
                     Button(
                         onClick = { onInstallReady(updateState.apkFile) },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF30D158)),
+                        colors = ButtonDefaults.buttonColors(containerColor = OledTokens.Success),
                         shape = RoundedCornerShape(10.dp)
                     ) {
                         Text("Install", color = Color.Black, fontWeight = FontWeight.SemiBold)
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = onDismiss) {
-                        Text("Close", color = Color(0xFF8E8E93))
+                    TextButton(onClick = { onDismiss(null) }) {
+                        Text("Close", color = OledTokens.TextSecondary)
                     }
                 }
             )

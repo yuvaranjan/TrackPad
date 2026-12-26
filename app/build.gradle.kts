@@ -11,14 +11,32 @@ android {
         applicationId = "com.yuvaranjan.trackpad"
         minSdk = 31
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        val ksPath = System.getenv("TRACKPAD_KEYSTORE_PATH")
+            ?: project.findProperty("TRACKPAD_KEYSTORE_PATH")?.toString()
+        if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("TRACKPAD_KEYSTORE_PASSWORD")
+                    ?: project.findProperty("TRACKPAD_KEYSTORE_PASSWORD")?.toString()
+                keyAlias = System.getenv("TRACKPAD_KEY_ALIAS")
+                    ?: project.findProperty("TRACKPAD_KEY_ALIAS")?.toString()
+                keyPassword = System.getenv("TRACKPAD_KEY_PASSWORD")
+                    ?: project.findProperty("TRACKPAD_KEY_PASSWORD")?.toString()
+            }
+        }
+    }
+
     buildTypes {
         release {
+            val releaseSigning = signingConfigs.findByName("release")
+            signingConfig = releaseSigning ?: signingConfigs.getByName("debug")
             optimization {
                 enable = false
             }

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -43,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yuvaranjan.trackpad.input.CentroidGestureEngine
+import com.yuvaranjan.trackpad.ui.components.TrackPadIcons
 
 /**
  * High-Precision AMOLED S Pen Digitizer Canvas Overlay
@@ -271,17 +273,25 @@ fun DigitizerCanvasOverlay(
 
                 // 16:9 / Fill Aspect Ratio Switcher
                 val aspectShape = RoundedCornerShape(10.dp)
-                Box(
+                Row(
                     modifier = Modifier
                         .clip(aspectShape)
                         .background(if (isProportionate) Color(0xFF1E3A5F) else Color(0xFF22222A), aspectShape)
                         .clickable {
                             gestureEngine.setDigitizerProportionate(!isProportionate)
                         }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    Icon(
+                        imageVector = TrackPadIcons.AspectRatio,
+                        contentDescription = null,
+                        tint = if (isProportionate) Color(0xFF00E5FF) else Color(0xFF8E8E93),
+                        modifier = Modifier.size(13.dp)
+                    )
                     Text(
-                        text = if (isProportionate) "📐 16:9" else "↔ Fill",
+                        text = if (isProportionate) "16:9" else "Fill",
                         color = if (isProportionate) Color(0xFF00E5FF) else Color(0xFF8E8E93),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
@@ -290,17 +300,25 @@ fun DigitizerCanvasOverlay(
 
                 // Barrel Button Action (Right-Click vs Eraser)
                 val barrelShape = RoundedCornerShape(10.dp)
-                Box(
+                Row(
                     modifier = Modifier
                         .clip(barrelShape)
                         .background(if (isBarrel) Color(0xFF4A154B) else Color(0xFF22222A), barrelShape)
                         .clickable {
                             gestureEngine.barrelActionRightClick = !gestureEngine.barrelActionRightClick
                         }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    Icon(
+                        imageVector = if (gestureEngine.barrelActionRightClick) TrackPadIcons.CursorClick else TrackPadIcons.Eraser,
+                        contentDescription = null,
+                        tint = if (isBarrel) Color(0xFFBF5AF2) else Color(0xFF8E8E93),
+                        modifier = Modifier.size(13.dp)
+                    )
                     Text(
-                        text = if (isBarrel) "Side: Active" else if (gestureEngine.barrelActionRightClick) "Side: R-Click" else "Side: Eraser",
+                        text = if (isBarrel) "Active" else if (gestureEngine.barrelActionRightClick) "R-Click" else "Eraser",
                         color = if (isBarrel) Color(0xFFBF5AF2) else Color(0xFF8E8E93),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
@@ -317,43 +335,6 @@ fun DigitizerCanvasOverlay(
                         fontFamily = FontFamily.Monospace
                     )
                 }
-
-                // Exit Digitizer Button
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF282830), CircleShape)
-                        .clickable {
-                            gestureEngine.setDigitizerActive(false)
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "✕",
-                        color = Color(0xFF8E8E93),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            // Bottom Palm Rejection Pill
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 20.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xCC121216))
-                    .border(1.dp, Color(0xFF22222A), RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    text = "👆 Drag finger to pan canvas • ✏️ S Pen to draw",
-                    color = Color(0xFF8E8E93),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Medium
-                )
             }
         }
     }

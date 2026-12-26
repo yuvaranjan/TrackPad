@@ -1,11 +1,10 @@
 package com.yuvaranjan.trackpad.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,6 +23,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -33,7 +33,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
@@ -48,6 +47,7 @@ import com.yuvaranjan.trackpad.input.GyroSteeringEngine
 import com.yuvaranjan.trackpad.input.PedalInputMode
 import com.yuvaranjan.trackpad.input.RemoteType
 import com.yuvaranjan.trackpad.input.TrackpadMode
+import com.yuvaranjan.trackpad.ui.theme.OledTokens
 import com.yuvaranjan.trackpad.update.AppUpdateManager
 import com.yuvaranjan.trackpad.update.UpdateState
 import kotlinx.coroutines.launch
@@ -57,11 +57,9 @@ fun RemoteSettingsSheet(
     connectionStatus: ConnectionStatus,
     btHostName: String?,
     serverHostName: String?,
-    isDiscovered: Boolean,
     gestureEngine: CentroidGestureEngine,
     steeringEngine: GyroSteeringEngine,
     currentRemoteType: RemoteType,
-    onRemoteTypeChange: (RemoteType) -> Unit,
     currentTransportMode: TrackpadMode,
     onTransportModeChange: (TrackpadMode) -> Unit,
     updateManager: AppUpdateManager,
@@ -70,13 +68,14 @@ fun RemoteSettingsSheet(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val updateState by updateManager.state.collectAsState()
+
     var haptics by remember { mutableStateOf(gestureEngine.hapticsEnabled) }
     var naturalScroll by remember { mutableStateOf(gestureEngine.naturalScroll) }
     var pointerSpeed by remember { mutableFloatStateOf(gestureEngine.pointerSensitivity) }
     var scrollSpeed by remember { mutableFloatStateOf(gestureEngine.scrollSensitivity) }
-    var desktopSwitchEnabled by remember { mutableStateOf(gestureEngine.desktopSwitchGestureEnabled) }
     var altTabSensitivity by remember { mutableFloatStateOf(gestureEngine.altTabSensitivityDp) }
-    
+    var edgeScrollEnabled by remember { mutableStateOf(gestureEngine.edgeScrollingEnabled) }
+
     val discoveredIp by gestureEngine.networkManager.discoveredIp.collectAsState()
     val isScanning by gestureEngine.networkManager.isScanning.collectAsState()
     val initialIp = remember {
@@ -89,15 +88,12 @@ fun RemoteSettingsSheet(
     }
     var manualIp by remember { mutableStateOf(initialIp) }
 
-    androidx.compose.runtime.LaunchedEffect(discoveredIp) {
+    LaunchedEffect(discoveredIp) {
         if (!discoveredIp.isNullOrBlank() && manualIp.isBlank()) {
             manualIp = discoveredIp!!
         }
     }
 
-    var edgeScrollEnabled by remember { mutableStateOf(gestureEngine.edgeScrollingEnabled) }
-
-    // Steering wheel settings
     var steeringLock by remember { mutableFloatStateOf(steeringEngine.steeringLockDegrees) }
     var pedalMode by remember { mutableStateOf(steeringEngine.pedalMode) }
     var wheelHaptics by remember { mutableStateOf(steeringEngine.hapticsEnabled) }
@@ -106,7 +102,7 @@ fun RemoteSettingsSheet(
         modifier = Modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 8.dp)
+            .padding(horizontal = 22.dp, vertical = 6.dp)
     ) {
         // Header
         Row(
@@ -116,197 +112,93 @@ fun RemoteSettingsSheet(
         ) {
             Column {
                 Text(
-                    text = "TrackPad Hub",
-                    fontSize = 20.sp,
+                    text = "Settings",
+                    fontSize = 19.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color.White
+                    color = OledTokens.TextPrimary
                 )
                 val statusText = when (currentTransportMode) {
-                    TrackpadMode.WIFI -> "Wi-Fi: ${serverHostName ?: "Scanning..."}"
-                    TrackpadMode.USB -> "USB Cable: 127.0.0.1:8989"
+                    TrackpadMode.WIFI -> "Wi-Fi · ${serverHostName ?: "Scanning"}"
+                    TrackpadMode.USB -> "USB · 127.0.0.1:8989"
                     TrackpadMode.BLUETOOTH_HID -> when (connectionStatus) {
-                        ConnectionStatus.CONNECTED -> "Bluetooth: ${btHostName ?: "PC"}"
-                        ConnectionStatus.WAITING_FOR_HOST -> "Advertising Bluetooth..."
-                        ConnectionStatus.DISCONNECTED -> "Bluetooth disconnected"
+                        ConnectionStatus.CONNECTED -> "Bluetooth · ${btHostName ?: "PC"}"
+                        ConnectionStatus.WAITING_FOR_HOST -> "Bluetooth · Advertising"
+                        ConnectionStatus.DISCONNECTED -> "Bluetooth · Disconnected"
                     }
                 }
                 val statusColor = when (currentTransportMode) {
-                    TrackpadMode.WIFI -> Color(0xFF0A84FF)
-                    TrackpadMode.USB -> Color(0xFFFF9F0A)
-                    TrackpadMode.BLUETOOTH_HID -> Color(0xFF30D158)
+                    TrackpadMode.WIFI -> OledTokens.Accent
+                    TrackpadMode.USB -> OledTokens.Warning
+                    TrackpadMode.BLUETOOTH_HID -> OledTokens.Success
                 }
                 Text(
                     text = statusText,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     color = statusColor
                 )
             }
 
             Button(
                 onClick = onClose,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF242426)),
-                shape = RoundedCornerShape(20.dp)
+                colors = ButtonDefaults.buttonColors(containerColor = OledTokens.SurfacePressed),
+                shape = RoundedCornerShape(16.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
             ) {
-                Text(text = "Done", color = Color.White, fontSize = 13.sp)
+                Text(text = "Done", color = OledTokens.TextPrimary, fontSize = 13.sp)
             }
         }
 
         Spacer(modifier = Modifier.height(20.dp))
 
-        // SECTION 1: REMOTE CONTROLLER PROFILE
-        Text(
-            text = "REMOTE PROFILE",
-            color = Color(0xFF8E8E93),
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 1.1.sp
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF19191C), RoundedCornerShape(14.dp))
-                .padding(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            RemoteType.values().forEach { type ->
-                val isSelected = currentRemoteType == type
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (isSelected) Color(0xFF2C2C34) else Color.Transparent)
-                        .border(
-                            width = 1.dp,
-                            color = if (isSelected) Color(0xFF0A84FF) else Color.Transparent,
-                            shape = RoundedCornerShape(10.dp)
-                        )
-                        .clickable { onRemoteTypeChange(type) }
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(text = type.icon, fontSize = 20.sp)
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Text(
-                                    text = type.title,
-                                    color = if (isSelected) Color.White else Color(0xFFCCCCCC),
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = type.description,
-                                    color = Color(0xFF77777E),
-                                    fontSize = 11.sp
-                                )
-                            }
-                        }
-                        if (isSelected) {
-                            Text(text = "✓", color = Color(0xFF0A84FF), fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        // SECTION 2: TRANSPORT MODE
-        Text(
-            text = "CONNECTION TRANSPORT",
-            color = Color(0xFF8E8E93),
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 1.1.sp
-        )
+        // TRANSPORT
+        SectionLabel("TRANSPORT")
         Spacer(modifier = Modifier.height(8.dp))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF19191C), RoundedCornerShape(12.dp))
+                .background(OledTokens.SurfaceElevated, RoundedCornerShape(12.dp))
                 .padding(4.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            val isWifi = currentTransportMode == TrackpadMode.WIFI
-            Button(
-                onClick = { onTransportModeChange(TrackpadMode.WIFI) },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isWifi) Color(0xFF0A84FF) else Color.Transparent
-                ),
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(
-                    text = "Wi-Fi",
-                    color = if (isWifi) Color.White else Color(0xFF8E8E93),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-
-            val isUsb = currentTransportMode == TrackpadMode.USB
-            Button(
-                onClick = { onTransportModeChange(TrackpadMode.USB) },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isUsb) Color(0xFFFF9F0A) else Color.Transparent
-                ),
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(
-                    text = "USB Cable",
-                    color = if (isUsb) Color.White else Color(0xFF8E8E93),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-
-            val isBt = currentTransportMode == TrackpadMode.BLUETOOTH_HID
-            Button(
-                onClick = { onTransportModeChange(TrackpadMode.BLUETOOTH_HID) },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isBt) Color(0xFF30D158) else Color.Transparent
-                ),
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.weight(1.1f)
-            ) {
-                Text(
-                    text = "Bluetooth",
-                    color = if (isBt) Color.Black else Color(0xFF8E8E93),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
+            TransportButton(
+                label = "Wi-Fi",
+                selected = currentTransportMode == TrackpadMode.WIFI,
+                activeColor = OledTokens.Accent,
+                modifier = Modifier.weight(1f),
+                onClick = { onTransportModeChange(TrackpadMode.WIFI) }
+            )
+            TransportButton(
+                label = "USB",
+                selected = currentTransportMode == TrackpadMode.USB,
+                activeColor = OledTokens.Warning,
+                modifier = Modifier.weight(1f),
+                onClick = { onTransportModeChange(TrackpadMode.USB) }
+            )
+            TransportButton(
+                label = "Bluetooth",
+                selected = currentTransportMode == TrackpadMode.BLUETOOTH_HID,
+                activeColor = OledTokens.Success,
+                activeTextColor = Color.Black,
+                modifier = Modifier.weight(1f),
+                onClick = { onTransportModeChange(TrackpadMode.BLUETOOTH_HID) }
+            )
         }
 
-        // SECTION 3: STEERING WHEEL SPECIFIC SETTINGS
+        // STEERING WHEEL TUNING
         if (currentRemoteType == RemoteType.STEERING_WHEEL) {
-            Spacer(modifier = Modifier.height(24.dp))
-            Text(
-                text = "STEERING WHEEL CONFIGURATION",
-                color = Color(0xFF8E8E93),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.1.sp
-            )
+            Spacer(modifier = Modifier.height(20.dp))
+            SectionLabel("STEERING WHEEL")
             Spacer(modifier = Modifier.height(8.dp))
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF19191C), RoundedCornerShape(12.dp))
+                    .background(OledTokens.SurfaceElevated, RoundedCornerShape(14.dp))
                     .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Steering Lock Range: 90° | 180° (Default) | 270°
                 Column {
-                    Text("Steering Lock Range: ${steeringLock.toInt()}°", color = Color.White, fontSize = 14.sp)
+                    Text("Lock Range · ${steeringLock.toInt()}°", color = Color.White, fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -320,24 +212,23 @@ fun RemoteSettingsSheet(
                                     steeringEngine.steeringLockDegrees = angle
                                 },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (isSelected) Color(0xFF0A84FF) else Color(0xFF24242A)
+                                    containerColor = if (isSelected) OledTokens.Accent else OledTokens.SurfacePressed
                                 ),
                                 shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Text(
-                                    text = if (angle == 180f) "180° (Def)" else "${angle.toInt()}°",
+                                    text = "${angle.toInt()}°",
                                     fontSize = 12.sp,
-                                    color = if (isSelected) Color.White else Color(0xFF8E8E93)
+                                    color = if (isSelected) Color.White else OledTokens.TextSecondary
                                 )
                             }
                         }
                     }
                 }
 
-                // Pedal Control Mode: Analog Slide vs Digital Tap
                 Column {
-                    Text("Pedal Input Mode", color = Color.White, fontSize = 14.sp)
+                    Text("Pedals", color = Color.White, fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -350,16 +241,16 @@ fun RemoteSettingsSheet(
                                 steeringEngine.pedalMode = PedalInputMode.ANALOG_SLIDE
                             },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isAnalog) Color(0xFF30D158) else Color(0xFF24242A)
+                                containerColor = if (isAnalog) OledTokens.Success else OledTokens.SurfacePressed
                             ),
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
-                                text = "Analog Slide",
-                                color = if (isAnalog) Color.Black else Color(0xFF8E8E93),
+                                text = "Analog",
+                                color = if (isAnalog) Color.Black else OledTokens.TextSecondary,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
 
@@ -370,75 +261,60 @@ fun RemoteSettingsSheet(
                                 steeringEngine.pedalMode = PedalInputMode.DIGITAL_TAP
                             },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isDigital) Color(0xFF30D158) else Color(0xFF24242A)
+                                containerColor = if (isDigital) OledTokens.Success else OledTokens.SurfacePressed
                             ),
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
-                                text = "Digital Tap",
-                                color = if (isDigital) Color.Black else Color(0xFF8E8E93),
+                                text = "Digital",
+                                color = if (isDigital) Color.Black else OledTokens.TextSecondary,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
                 }
 
-                // Vibration Feedback Toggle (Center Snap & Shifts)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text("Vibration & Haptics", color = Color.White, fontSize = 14.sp)
-                        Text("Haptic click at center 0° & gear shifts", color = Color(0xFF8E8E93), fontSize = 12.sp)
+                SettingSwitchRow(
+                    label = "Haptics",
+                    checked = wheelHaptics,
+                    onCheckedChange = {
+                        wheelHaptics = it
+                        steeringEngine.hapticsEnabled = it
                     }
-                    Switch(
-                        checked = wheelHaptics,
-                        onCheckedChange = {
-                            wheelHaptics = it
-                            steeringEngine.hapticsEnabled = it
-                        },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF30D158))
-                    )
-                }
+                )
 
-                // Recenter Steering Wheel Button
                 Button(
                     onClick = { steeringEngine.recenterWheel() },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF24242C)),
+                    colors = ButtonDefaults.buttonColors(containerColor = OledTokens.SurfacePressed),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("⟳ Recenter Wheel Reference to 0°", color = Color(0xFF0A84FF), fontSize = 13.sp)
+                    Text("Recenter 0°", color = OledTokens.Accent, fontSize = 13.sp)
                 }
             }
         }
 
-        // SECTION 4: TRACKPAD SETTINGS (when in Trackpad mode)
-        if (currentRemoteType == RemoteType.TRACKPAD) {
-            Spacer(modifier = Modifier.height(24.dp))
-            Text(
-                text = "TRACKPAD CONFIGURATION",
-                color = Color(0xFF8E8E93),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.1.sp
-            )
+        // TRACKPAD / SPEN TUNING
+        if (currentRemoteType == RemoteType.TRACKPAD || currentRemoteType == RemoteType.SPEN) {
+            Spacer(modifier = Modifier.height(20.dp))
+            SectionLabel("TRACKPAD")
             Spacer(modifier = Modifier.height(8.dp))
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF19191C), RoundedCornerShape(12.dp))
+                    .background(OledTokens.SurfaceElevated, RoundedCornerShape(14.dp))
                     .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Pointer sensitivity slider
                 Column {
-                    Text("Pointer Speed: ${String.format("%.1f", pointerSpeed)}x", color = Color.White, fontSize = 14.sp)
+                    Text(
+                        "Pointer Speed · ${String.format("%.1f", pointerSpeed)}x",
+                        color = Color.White,
+                        fontSize = 13.sp
+                    )
                     Slider(
                         value = pointerSpeed,
                         onValueChange = {
@@ -447,15 +323,18 @@ fun RemoteSettingsSheet(
                         },
                         valueRange = 0.5f..3.0f,
                         colors = SliderDefaults.colors(
-                            thumbColor = Color(0xFF0A84FF),
-                            activeTrackColor = Color(0xFF0A84FF)
+                            thumbColor = OledTokens.Accent,
+                            activeTrackColor = OledTokens.Accent
                         )
                     )
                 }
 
-                // Scroll sensitivity slider
                 Column {
-                    Text("Scroll Speed: ${String.format("%.1f", scrollSpeed)}x", color = Color.White, fontSize = 14.sp)
+                    Text(
+                        "Scroll Speed · ${String.format("%.1f", scrollSpeed)}x",
+                        color = Color.White,
+                        fontSize = 13.sp
+                    )
                     Slider(
                         value = scrollSpeed,
                         onValueChange = {
@@ -464,108 +343,44 @@ fun RemoteSettingsSheet(
                         },
                         valueRange = 0.5f..3.0f,
                         colors = SliderDefaults.colors(
-                            thumbColor = Color(0xFF0A84FF),
-                            activeTrackColor = Color(0xFF0A84FF)
+                            thumbColor = OledTokens.Accent,
+                            activeTrackColor = OledTokens.Accent
                         )
                     )
                 }
 
-                // Natural scrolling toggle
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text("Natural Scrolling", color = Color.White, fontSize = 14.sp)
-                        Text("Content moves with finger", color = Color(0xFF8E8E93), fontSize = 12.sp)
+                SettingSwitchRow(
+                    label = "Natural Scroll",
+                    checked = naturalScroll,
+                    onCheckedChange = {
+                        naturalScroll = it
+                        gestureEngine.naturalScroll = it
                     }
-                    Switch(
-                        checked = naturalScroll,
-                        onCheckedChange = {
-                            naturalScroll = it
-                            gestureEngine.naturalScroll = it
-                        },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF30D158))
-                    )
-                }
+                )
 
-                // Haptic feedback toggle
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text("Haptic Clicks", color = Color.White, fontSize = 14.sp)
-                        Text("Vibration ticks on gestures & taps", color = Color(0xFF8E8E93), fontSize = 12.sp)
+                SettingSwitchRow(
+                    label = "Haptics",
+                    checked = haptics,
+                    onCheckedChange = {
+                        haptics = it
+                        gestureEngine.hapticsEnabled = it
                     }
-                    Switch(
-                        checked = haptics,
-                        onCheckedChange = {
-                            haptics = it
-                            gestureEngine.hapticsEnabled = it
-                        },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF30D158))
-                    )
-                }
+                )
 
-                // Edge scrolling toggle
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text("Edge Scroll Rail", color = Color.White, fontSize = 14.sp)
-                        Text("Slide finger along screen edge to scroll", color = Color(0xFF8E8E93), fontSize = 12.sp)
+                SettingSwitchRow(
+                    label = "Edge Scroll",
+                    checked = edgeScrollEnabled,
+                    onCheckedChange = {
+                        edgeScrollEnabled = it
+                        gestureEngine.edgeScrollingEnabled = it
                     }
-                    Switch(
-                        checked = edgeScrollEnabled,
-                        onCheckedChange = {
-                            edgeScrollEnabled = it
-                            gestureEngine.edgeScrollingEnabled = it
-                        },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF30D158))
-                    )
-                }
+                )
 
-                // S Pen Digitizer Toggle
-                val isDigitizerActive by gestureEngine.isDigitizerActive.collectAsState()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("S Pen Digitizer Mode", color = Color.White, fontSize = 14.sp)
-                        Text(
-                            "Turn phone into a 1:1 graphics tablet with hover tracking, 4096 pressure levels, and palm rejection",
-                            color = Color(0xFF8E8E93),
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp
-                        )
-                    }
-                    Switch(
-                        checked = isDigitizerActive,
-                        onCheckedChange = {
-                            gestureEngine.setDigitizerActive(it)
-                        },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF00E5FF))
-                    )
-                }
-
-                // Alt-Tab Scrubber Travel Sensitivity Slider
                 Column {
                     Text(
-                        text = "Alt-Tab Scrubber Travel (${altTabSensitivity.toInt()} dp/window)",
+                        text = "Alt-Tab Step · ${altTabSensitivity.toInt()} dp",
                         color = Color.White,
-                        fontSize = 14.sp
-                    )
-                    Text(
-                        text = "Vertical drag distance on dial required to advance to next window",
-                        color = Color(0xFF8E8E93),
-                        fontSize = 11.sp
+                        fontSize = 13.sp
                     )
                     Slider(
                         value = altTabSensitivity,
@@ -575,42 +390,36 @@ fun RemoteSettingsSheet(
                         },
                         valueRange = 16f..72f,
                         colors = SliderDefaults.colors(
-                            thumbColor = Color(0xFFFF9F0A),
-                            activeTrackColor = Color(0xFFFF9F0A)
+                            thumbColor = OledTokens.Warning,
+                            activeTrackColor = OledTokens.Warning
                         )
                     )
                 }
             }
         }
 
-        // SECTION 5: WI-FI MANUAL IP (when in Wi-Fi mode)
+        // WI-FI ADDRESS
         if (currentTransportMode == TrackpadMode.WIFI) {
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(20.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = "WI-FI SERVER ADDRESS",
-                    color = Color(0xFF8E8E93),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.1.sp
-                )
+                SectionLabel("WI-FI ADDRESS")
                 Button(
                     onClick = { gestureEngine.networkManager.startAutoDiscovery() },
                     enabled = !isScanning,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF24242A),
-                        disabledContainerColor = Color(0xFF1E1E22)
+                        containerColor = OledTokens.SurfacePressed,
+                        disabledContainerColor = OledTokens.Surface
                     ),
-                    shape = RoundedCornerShape(6.dp),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = if (isScanning) "Searching..." else "⟳ Rescan",
-                        color = if (isScanning) Color(0xFF8E8E93) else Color(0xFF0A84FF),
+                        text = if (isScanning) "Scanning..." else "Rescan",
+                        color = if (isScanning) OledTokens.TextSecondary else OledTokens.Accent,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -621,7 +430,7 @@ fun RemoteSettingsSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF19191C), RoundedCornerShape(12.dp))
+                    .background(OledTokens.SurfaceElevated, RoundedCornerShape(12.dp))
                     .padding(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -629,13 +438,13 @@ fun RemoteSettingsSheet(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .background(Color(0xFF121215), RoundedCornerShape(8.dp))
+                        .background(OledTokens.Surface, RoundedCornerShape(8.dp))
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     if (manualIp.isEmpty()) {
                         Text(
-                            text = "Auto-discovering (or enter IP)",
-                            color = Color(0xFF55555C),
+                            text = "PC IP address",
+                            color = OledTokens.TextMuted,
                             fontSize = 13.sp
                         )
                     }
@@ -643,7 +452,7 @@ fun RemoteSettingsSheet(
                         value = manualIp,
                         onValueChange = { manualIp = it },
                         textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
-                        cursorBrush = SolidColor(Color(0xFF0A84FF)),
+                        cursorBrush = SolidColor(OledTokens.Accent),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -655,7 +464,7 @@ fun RemoteSettingsSheet(
                             gestureEngine.networkManager.setManualWifiIp(manualIp.trim())
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0A84FF)),
+                    colors = ButtonDefaults.buttonColors(containerColor = OledTokens.Accent),
                     shape = RoundedCornerShape(8.dp)
                 ) {
                     Text("Connect", color = Color.White, fontSize = 13.sp)
@@ -665,20 +474,14 @@ fun RemoteSettingsSheet(
 
         Spacer(modifier = Modifier.height(20.dp))
 
-        // APP UPDATES SECTION
-        Text(
-            text = "APP UPDATES",
-            color = Color(0xFF8E8E93),
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 1.1.sp
-        )
+        // APP UPDATES
+        SectionLabel("UPDATES")
         Spacer(modifier = Modifier.height(8.dp))
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF19191C), RoundedCornerShape(12.dp))
+                .background(OledTokens.SurfaceElevated, RoundedCornerShape(14.dp))
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
@@ -691,17 +494,17 @@ fun RemoteSettingsSheet(
                     fontWeight = FontWeight.Medium
                 )
                 val statusLabel = when (val s = updateState) {
-                    is UpdateState.Idle -> "Auto-updates from GitHub Releases"
-                    is UpdateState.Checking -> "Checking GitHub Releases..."
-                    is UpdateState.UpToDate -> "You're on the latest version"
-                    is UpdateState.Available -> "Update available: v${s.release.versionName}"
-                    is UpdateState.Downloading -> "Downloading ${(s.progress * 100).toInt()}%..."
-                    is UpdateState.ReadyToInstall -> "v${s.release.versionName} ready to install"
+                    is UpdateState.Idle -> "GitHub Releases"
+                    is UpdateState.Checking -> "Checking..."
+                    is UpdateState.UpToDate -> "Up to date"
+                    is UpdateState.Available -> "v${s.release.versionName} available"
+                    is UpdateState.Downloading -> "Downloading ${(s.progress * 100).toInt()}%"
+                    is UpdateState.ReadyToInstall -> "v${s.release.versionName} ready"
                     is UpdateState.Error -> s.message
                 }
                 Text(
                     text = statusLabel,
-                    color = if (updateState is UpdateState.Error) Color(0xFFFF453A) else Color(0xFF77777E),
+                    color = if (updateState is UpdateState.Error) OledTokens.Danger else OledTokens.TextSecondary,
                     fontSize = 11.sp
                 )
             }
@@ -723,15 +526,15 @@ fun RemoteSettingsSheet(
                 },
                 enabled = !isBusy,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFF0A84FF),
-                    disabledContainerColor = Color(0xFF24242A)
+                    containerColor = OledTokens.Accent,
+                    disabledContainerColor = OledTokens.SurfacePressed
                 ),
-                shape = RoundedCornerShape(8.dp)
+                shape = RoundedCornerShape(10.dp)
             ) {
                 val btnText = when (updateState) {
-                    is UpdateState.Checking -> "Checking..."
+                    is UpdateState.Checking -> "Checking"
                     is UpdateState.Available -> "Update"
-                    is UpdateState.Downloading -> "Downloading..."
+                    is UpdateState.Downloading -> "Downloading"
                     is UpdateState.ReadyToInstall -> "Install"
                     else -> "Check"
                 }
@@ -739,6 +542,63 @@ fun RemoteSettingsSheet(
             }
         }
 
-        Spacer(modifier = Modifier.height(32.dp))
+        Spacer(modifier = Modifier.height(28.dp))
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text = text,
+        color = OledTokens.TextSecondary,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 1.1.sp
+    )
+}
+
+@Composable
+private fun TransportButton(
+    label: String,
+    selected: Boolean,
+    activeColor: Color,
+    activeTextColor: Color = Color.White,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Button(
+        onClick = onClick,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (selected) activeColor else Color.Transparent
+        ),
+        shape = RoundedCornerShape(8.dp),
+        modifier = modifier
+    ) {
+        Text(
+            text = label,
+            color = if (selected) activeTextColor else OledTokens.TextSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = Color.White, fontSize = 13.sp)
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(checkedThumbColor = OledTokens.Success)
+        )
     }
 }
