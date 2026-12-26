@@ -44,7 +44,7 @@ jobs:
           TRACKPAD_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease
+          ./gradlew assembleRelease -Dorg.gradle.java.home="$JAVA_HOME"
 
       - name: Prepare Release Artifacts
         run: |
