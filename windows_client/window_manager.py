@@ -32,6 +32,7 @@ GW_OWNER = 4
 GWL_EXSTYLE = -20
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_APPWINDOW = 0x00040000
+WS_EX_NOACTIVATE = 0x08000000
 DWMWA_CLOAKED = 14
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
@@ -81,6 +82,7 @@ APP_NAME_OVERRIDES = {
     "studio64": "Android Studio",
     "pycharm64": "PyCharm",
     "idea64": "IntelliJ",
+    "phoneexperiencehost": "Phone Link",
 }
 
 
@@ -427,11 +429,11 @@ def list_open_windows() -> list[dict]:
     def _enum_cb(hwnd, _lparam):
         if not user32.IsWindowVisible(hwnd):
             return True
-        if user32.GetWindow(hwnd, GW_OWNER) != 0:
+        if user32.GetWindow(hwnd, GW_OWNER):
             return True
 
         ex_style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-        if (ex_style & WS_EX_TOOLWINDOW) and not (ex_style & WS_EX_APPWINDOW):
+        if (ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) and not (ex_style & WS_EX_APPWINDOW):
             return True
 
         title = _get_window_text(hwnd)

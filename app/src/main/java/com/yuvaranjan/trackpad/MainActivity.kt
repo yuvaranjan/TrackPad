@@ -83,6 +83,7 @@ class MainActivity : ComponentActivity() {
     private var steeringEngine: GyroSteeringEngine? by mutableStateOf(null)
     private var hasPermissions by mutableStateOf(false)
     private var currentRemoteType by mutableStateOf(RemoteType.TRACKPAD)
+    private var currentTransportMode by mutableStateOf(TrackpadMode.WIFI)
     private var isModeMenuVisible by mutableStateOf(false)
     private var isSettingsVisible by mutableStateOf(false)
 
@@ -169,7 +170,7 @@ class MainActivity : ComponentActivity() {
                     val isDiscovered by engine.networkManager.isDiscovered.collectAsState()
                     val hasUpdate by updateManager.hasAvailableUpdate.collectAsState()
 
-                    val statusColor = when (engine.mode) {
+                    val statusColor = when (currentTransportMode) {
                         TrackpadMode.WIFI -> if (isDiscovered) OledTokens.Accent else OledTokens.Warning
                         TrackpadMode.USB -> OledTokens.Warning
                         TrackpadMode.BLUETOOTH_HID -> when (connectionStatus) {
@@ -179,7 +180,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    val statusLabel = when (engine.mode) {
+                    val statusLabel = when (currentTransportMode) {
                         TrackpadMode.WIFI -> "Wi-Fi · ${serverHostName ?: "Scanning"}"
                         TrackpadMode.USB -> "USB · 127.0.0.1"
                         TrackpadMode.BLUETOOTH_HID -> when (connectionStatus) {
@@ -204,7 +205,7 @@ class MainActivity : ComponentActivity() {
                                 MediaRemoteScreen(
                                     hidManager = service.hidManager,
                                     networkManager = networkManager,
-                                    transportMode = engine.mode,
+                                    transportMode = currentTransportMode,
                                     statusColor = statusColor,
                                     hasUpdate = hasUpdate,
                                     onOpenModeMenu = { isModeMenuVisible = true }
@@ -213,10 +214,13 @@ class MainActivity : ComponentActivity() {
                             RemoteType.WINDOWS -> {
                                 WindowDashboardScreen(
                                     networkManager = networkManager,
-                                    transportMode = engine.mode,
+                                    transportMode = currentTransportMode,
                                     statusColor = statusColor,
                                     hasUpdate = hasUpdate,
-                                    onSwitchToWifi = { engine.mode = TrackpadMode.WIFI },
+                                    onSwitchToWifi = {
+                                        engine.mode = TrackpadMode.WIFI
+                                        currentTransportMode = TrackpadMode.WIFI
+                                    },
                                     onOpenModeMenu = { isModeMenuVisible = true }
                                 )
                             }
@@ -285,9 +289,10 @@ class MainActivity : ComponentActivity() {
                                     gestureEngine = engine,
                                     steeringEngine = sEngine,
                                     currentRemoteType = currentRemoteType,
-                                    currentTransportMode = engine.mode,
+                                    currentTransportMode = currentTransportMode,
                                     onTransportModeChange = { newMode ->
                                         engine.mode = newMode
+                                        currentTransportMode = newMode
                                     },
                                     updateManager = updateManager,
                                     onClose = {

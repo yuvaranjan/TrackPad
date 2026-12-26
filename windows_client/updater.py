@@ -11,7 +11,7 @@ import urllib.request
 import webbrowser
 import zipfile
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 GITHUB_OWNER = "yuvaranjan"
 GITHUB_REPO = "TrackPad"
 LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"

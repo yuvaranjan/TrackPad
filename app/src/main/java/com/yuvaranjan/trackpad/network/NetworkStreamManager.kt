@@ -134,6 +134,7 @@ class NetworkStreamManager(private var appContext: Context? = null) {
     private var tcpReceiverThread: Thread? = null
 
     private val executor = Executors.newSingleThreadExecutor()
+    private val rpcExecutor = Executors.newSingleThreadExecutor()
     private val discoveryExecutor = Executors.newSingleThreadExecutor()
 
     // Pre-allocated buffers to prevent GC during 240Hz streaming
@@ -594,6 +595,7 @@ class NetworkStreamManager(private var appContext: Context? = null) {
                 } catch (_: Exception) {
                 } finally {
                     _isControlConnected.value = false
+                    requestedIcons.clear()
                     try { sock.close() } catch (_: Exception) {}
                 }
             }.apply {
@@ -609,7 +611,7 @@ class NetworkStreamManager(private var appContext: Context? = null) {
     }
 
     private fun sendRpc(payload: JSONObject) {
-        executor.execute {
+        rpcExecutor.execute {
             val out = ensureControlConnected() ?: return@execute
             try {
                 val raw = payload.toString().toByteArray(Charsets.UTF_8)
@@ -932,6 +934,7 @@ class NetworkStreamManager(private var appContext: Context? = null) {
         controlTcpOutputStream = null
         controlTcpSocket = null
         _isControlConnected.value = false
+        requestedIcons.clear()
 
         try {
             udpReceiverThread?.interrupt()

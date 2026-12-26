@@ -731,7 +731,10 @@ def tcp_client_handler(conn, addr):
 
 def run_tcp_server(port):
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    else:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         server.bind(("0.0.0.0", port))
         server.listen(5)
@@ -751,7 +754,10 @@ def run_tcp_server(port):
 def run_udp_server(port):
     global stats, active_udp_sock, active_client_addr
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    else:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
     try:
@@ -922,7 +928,32 @@ def setup_tray():
     tray_icon = pystray.Icon("OLEDTrackpad", image, f"OLED Trackpad ({LOCAL_IP}:{PORT})", menu)
     return tray_icon
 
+def terminate_stale_instances():
+    """Terminates any older trackpad_server.py processes so port 8989 is cleanly owned."""
+    if sys.platform != "win32":
+        return
+    my_pid = os.getpid()
+    parent_pid = os.getppid()
+    ps_cmd = (
+        f"Get-CimInstance Win32_Process | "
+        f"Where-Object {{ $_.CommandLine -match 'trackpad_server\\.py' -and $_.ProcessId -ne {my_pid} -and $_.ProcessId -ne {parent_pid} }} | "
+        f"ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+    )
+    try:
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
+            capture_output=True,
+            timeout=5.0,
+            creationflags=creation_flags,
+        )
+        time.sleep(0.35)
+    except Exception:
+        pass
+
+
 def main():
+    terminate_stale_instances()
     no_tray = "--no-tray" in sys.argv
     if "--no-whisper-safe" in sys.argv:
         config["open_whisper_safe_mode"] = False
